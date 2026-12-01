@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Audio Studio — Studio Flow</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="audio-studio.css">
+</head>
+<body>
+  <main class="studio">
+    <header><a href="index.html" class="back"><i class="fa-solid fa-arrow-left"></i> Video Editor</a><div><h1><i class="fa-solid fa-wave-square"></i> Audio Studio</h1><p>এক জায়গায় অডিও কাট, মিউট, ক্লিন ও এক্সপোর্ট করুন</p></div></header>
+    <section class="drop" id="dropzone"><i class="fa-solid fa-cloud-arrow-up"></i><strong>অডিও বা ভিডিও ফাইল এখানে ড্রপ করুন</strong><span>অথবা ক্লিক করে নির্বাচন করুন · MP3, WAV, M4A, AAC, OGG, MP4, MKV, MOV</span><input id="file" type="file" accept="audio/*,video/*,.m4a,.aac,.opus,.flac,.webm,.mkv,.mov" hidden></section>
+    <section id="editor" hidden>
+      <div class="filebar"><span id="fileName">—</span><span id="duration">00:00</span><button id="change" class="quiet">ফাইল বদলান</button></div>
+      <audio id="player" controls></audio>
+      <div class="layout">
+        <div class="panel wide"><h2><i class="fa-solid fa-scissors"></i> কাট ও টাইমিং</h2>
+          <div class="range"><label>শুরু <output id="startOut">0:00</output></label><input id="start" type="range" min="0" step="0.01" value="0"></div>
+          <div class="range"><label>শেষ <output id="endOut">0:00</output></label><input id="end" type="range" min="0" step="0.01" value="0"></div>
+          <div class="two"><label>Fade in <input id="fadeIn" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label><label>Fade out <input id="fadeOut" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label></div>
+          <div class="two"><label>মাঝে বিরতি বসান <input id="pauseAt" type="number" min="0" step="0.1" value="0"> সেকেন্ডে</label><label>বিরতির দৈর্ঘ্য <input id="pauseFor" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label></div>
+          <small>বিরতির জায়গা ও দৈর্ঘ্য 0 থাকলে কোনো পরিবর্তন হবে না।</small>
+        </div>
+        <div class="panel"><h2><i class="fa-solid fa-volume-high"></i> ভলিউম ও মিউট</h2>
+          <label class="toggle"><input id="mute" type="checkbox"> সম্পূর্ণ অডিও মিউট</label>
+          <label>ভলিউম <output id="volumeOut">100%</output><input id="volume" type="range" min="0" max="200" value="100"></label>
+          <label>স্পিড <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1× স্বাভাবিক</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+          <label class="toggle"><input id="rangeMute" type="checkbox"> নির্বাচিত অংশ মিউট</label>
+          <div id="rangeMuteBox" class="two muted" hidden><label>থেকে <input id="muteFrom" type="number" min="0" value="0" step="0.1"></label><label>পর্যন্ত <input id="muteTo" type="number" min="0" value="0" step="0.1"></label></div>
+        </div>
+        <div class="panel"><h2><i class="fa-solid fa-wand-magic-sparkles"></i> ক্লিন ও এনহ্যান্স</h2>
+          <label class="toggle"><input id="noiseReduce" type="checkbox"> ব্যাকগ্রাউন্ড নয়েজ রিডাকশন</label>
+          <div class="two"><label>পরিমাণ <input id="noiseAmount" type="number" min="1" max="30" value="12"></label><label>Noise floor <input id="noiseFloor" type="number" min="20" max="80" value="45"></label></div>
+          <label class="toggle"><input id="voiceGate" type="checkbox"> কথা ছাড়া অংশে Voice Gate</label>
+          <label>Gate threshold <input id="gateDb" type="number" min="-70" max="-10" value="-42"> dB</label>
+          <label>EQ preset <select id="eq"><option value="flat">Flat / অপরিবর্তিত</option><option value="voice">Voice clarity</option><option value="bass">Deep bass</option><option value="bright">Bright & clear</option></select></label>
+          <label class="toggle"><input id="normalize" type="checkbox"> Loudness normalize (−16 LUFS)</label>
+          <label class="toggle"><input id="mono" type="checkbox"> Mono output</label>
+        </div>
+        <div class="panel export"><h2><i class="fa-solid fa-file-export"></i> এক্সপোর্ট</h2>
+          <label>ফরম্যাট <select id="output"><option value="mp3">MP3 — ছোট ফাইল</option><option value="wav">WAV — সর্বোচ্চ কোয়ালিটি</option><option value="video" id="videoOption">ভিডিও + নতুন অডিও</option></select></label>
+          <button id="render" class="primary"><i class="fa-solid fa-wand-magic-sparkles"></i> অডিও প্রসেস ও এক্সপোর্ট</button>
+          <div id="progress" hidden><div><span id="status">প্রসেসিং…</span><b id="percent">0%</b></div><meter id="meter" min="0" max="100" value="0"></meter></div>
+          <a id="download" class="download" hidden><i class="fa-solid fa-download"></i> ফাইল ডাউনলোড করুন</a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="audio-studio.js"></script>
+</body>
+</html>

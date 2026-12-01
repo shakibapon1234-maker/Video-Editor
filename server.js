@@ -52,6 +52,51 @@ app.post('/api/log', (req, res) => {
     }
 });
 
+// Auto-transcode incompatible video codecs (e.g. mp4v, mkv, avi, wmv) to Web/Electron H.264
+app.post('/api/convert-compat', async (req, res) => {
+    try {
+        const { filePath } = req.body;
+        if (!filePath || !fs.existsSync(filePath)) {
+            return res.status(400).json({ error: 'File path invalid or not found.' });
+        }
+        const tempDir = path.join(__dirname, 'temp_render');
+        if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+
+        const ext = path.extname(filePath);
+        const base = path.basename(filePath, ext);
+        const outName = `${base}_compat_${Date.now()}.mp4`;
+        const outputPath = path.join(tempDir, outName);
+
+        console.log(`[Auto-Transcode] Converting unsupported video: ${filePath} -> ${outputPath}`);
+
+        ffmpeg(filePath)
+            .outputOptions([
+                '-c:v libx264',
+                '-preset ultrafast',
+                '-crf 22',
+                '-pix_fmt yuv420p',
+                '-c:a aac',
+                '-movflags +faststart'
+            ])
+            .on('end', () => {
+                console.log(`[Auto-Transcode] Conversion complete: ${outName}`);
+                res.json({
+                    success: true,
+                    outputPath,
+                    url: `http://localhost:${PORT}/temp_render/${outName}`
+                });
+            })
+            .on('error', (err) => {
+                console.error('[Auto-Transcode] Error:', err);
+                res.status(500).json({ error: err.message });
+            })
+            .save(outputPath);
+    } catch (e) {
+        console.error('[Auto-Transcode] Exception:', e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
 async function getWhisperTranscriber() {
     if (!whisperTranscriberPromise) {
         whisperTranscriberPromise = (async () => {
@@ -1394,6 +1439,17 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
 
                 // Probe each input clip to check if it has native audio
                 const probes = await Promise.all(inputPaths.map(p => probeFastJoinClip(p)));
+                const anyInputHasAudio = probes.some(p => p && p.hasAudio);
+                let hasExtraAudioFile = !!(audioPath && fs.existsSync(audioPath));
+                if (hasExtraAudioFile) {
+                    try {
+                        if (fs.statSync(audioPath).size <= 1000) hasExtraAudioFile = false;
+                    } catch (_) { hasExtraAudioFile = false; }
+                }
+
+                // If audioBase64 (master audio rendered by Web Audio API) was provided,
+                // we use it as the complete master audio and skip native clip audio extraction in FFmpeg.
+                const useNativeClipAudio = !hasExtraAudioFile && anyInputHasAudio;
 
                 const filterParts = [];
                 const videoLabels = [];
@@ -1427,25 +1483,27 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     }
                     videoLabels.push(`[v${i}]`);
 
-                    // Audio stream extraction per clip from native video files
-                    const p = probes[i];
-                    if (p && p.hasAudio) {
-                        let aFilter = `[${i}:a]atrim=start=${s.toFixed(3)}:end=${e.toFixed(3)},asetpts=PTS-STARTPTS`;
-                        if (Math.abs(spd - 1.0) > 0.01) {
-                            let remSpd = spd;
-                            const tempoFilters = [];
-                            while (remSpd > 2.0) { tempoFilters.push('atempo=2.0'); remSpd /= 2.0; }
-                            while (remSpd < 0.5) { tempoFilters.push('atempo=0.5'); remSpd /= 0.5; }
-                            tempoFilters.push(`atempo=${remSpd.toFixed(3)}`);
-                            aFilter += `,${tempoFilters.join(',')}`;
+                    // Audio stream extraction per clip from native video files (only when needed)
+                    if (useNativeClipAudio) {
+                        const p = probes[i];
+                        if (p && p.hasAudio) {
+                            let aFilter = `[${i}:a]atrim=start=${s.toFixed(3)}:end=${e.toFixed(3)},asetpts=PTS-STARTPTS`;
+                            if (Math.abs(spd - 1.0) > 0.01) {
+                                let remSpd = spd;
+                                const tempoFilters = [];
+                                while (remSpd > 2.0) { tempoFilters.push('atempo=2.0'); remSpd /= 2.0; }
+                                while (remSpd < 0.5) { tempoFilters.push('atempo=0.5'); remSpd /= 0.5; }
+                                tempoFilters.push(`atempo=${remSpd.toFixed(3)}`);
+                                aFilter += `,${tempoFilters.join(',')}`;
+                            }
+                            aFilter += `,aformat=sample_rates=48000:channel_layouts=stereo[a${i}]`;
+                            filterParts.push(aFilter);
+                        } else {
+                            const segDur = Math.max(0.05, (e - s) / spd);
+                            filterParts.push(`aevalsrc=0:d=${segDur.toFixed(3)}:s=48000:c=stereo[a${i}]`);
                         }
-                        aFilter += `,aformat=sample_rates=48000:channel_layouts=stereo[a${i}]`;
-                        filterParts.push(aFilter);
-                    } else {
-                        const segDur = Math.max(0.05, (e - s) / spd);
-                        filterParts.push(`aevalsrc=0:d=${segDur.toFixed(3)}:s=48000:c=stereo[a${i}]`);
+                        audioLabels.push(`[a${i}]`);
                     }
-                    audioLabels.push(`[a${i}]`);
                 });
 
                 filterParts.push(`${videoLabels.join('')}concat=n=${inputPaths.length}:v=1:a=0[vout]`);
@@ -1568,7 +1626,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                 // Each extra track clip is overlaid with time-based enable expressions
                 for (let eti = 0; eti < extraTrackInputPaths.length; eti++) {
                     const { path: etPath, meta: et } = extraTrackInputPaths[eti];
-                    const etInputIdx = inputPaths.length + (audioPath && fs.existsSync(audioPath) ? 1 : 0) + eti;
+                    const etInputIdx = inputPaths.length + (hasExtraAudioFile ? 1 : 0) + eti;
                     const etStart = Math.max(0, parseFloat(et.timelineOffset) || 0);
                     const etSrcStart = Math.max(0, parseFloat(et.sourceStart) || 0);
                     const etSrcEnd = Math.max(etSrcStart + 0.1, parseFloat(et.sourceEnd) || 5);
@@ -1674,43 +1732,32 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     finalVideoLabel = nextTLabel;
                 }
 
-                filterParts.push(`${audioLabels.join('')}concat=n=${inputPaths.length}:v=0:a=1[aclipout]`);
-
-                let currentALabel = '[aclipout]';
-                if (Array.isArray(duckIntervals) && duckIntervals.length > 0) {
-                    let volExpr = '1';
-                    duckIntervals.forEach(di => {
-                        const s = Math.max(0, parseFloat(di.start) || 0);
-                        const e = Math.max(s + 0.05, parseFloat(di.end) || 0);
-                        const r = Math.max(0, Math.min(1, parseFloat(di.ratio) || 0));
-                        volExpr = `if(between(t\\,${s.toFixed(3)}\\,${e.toFixed(3)})\\,${r.toFixed(3)}\\,${volExpr})`;
-                    });
-                    filterParts.push(`${currentALabel}volume=eval=frame:volume='${volExpr}'[aclipducked]`);
-                    currentALabel = '[aclipducked]';
-                }
-
-                const anyInputHasAudio = probes.some(p => p && p.hasAudio);
-                let hasExtraAudioFile = audioPath && fs.existsSync(audioPath);
-                if (hasExtraAudioFile) {
-                    try {
-                        if (fs.statSync(audioPath).size <= 1000) hasExtraAudioFile = false;
-                    } catch (_) { hasExtraAudioFile = false; }
+                let currentALabel = null;
+                if (useNativeClipAudio && audioLabels.length > 0) {
+                    filterParts.push(`${audioLabels.join('')}concat=n=${inputPaths.length}:v=0:a=1[aclipout]`);
+                    currentALabel = '[aclipout]';
+                    if (Array.isArray(duckIntervals) && duckIntervals.length > 0) {
+                        let volExpr = '1';
+                        duckIntervals.forEach(di => {
+                            const s = Math.max(0, parseFloat(di.start) || 0);
+                            const e = Math.max(s + 0.05, parseFloat(di.end) || 0);
+                            const r = Math.max(0, Math.min(1, parseFloat(di.ratio) || 0));
+                            volExpr = `if(between(t\\,${s.toFixed(3)}\\,${e.toFixed(3)})\\,${r.toFixed(3)}\\,${volExpr})`;
+                        });
+                        filterParts.push(`${currentALabel}volume=eval=frame:volume='${volExpr}'[aclipducked]`);
+                        currentALabel = '[aclipducked]';
+                    }
                 }
 
                 if (hasExtraAudioFile) {
                     const audioIdx = inputPaths.length;
-                    filterParts.push(`[${audioIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo[aextra]`);
-                    if (anyInputHasAudio) {
-                        filterParts.push(`${currentALabel}[aextra]amix=inputs=2:duration=first:dropout_transition=2[amixed]`);
-                        filterParts.push(`[amixed]dynaudnorm=f=150:g=15:m=8:p=0.95,alimiter=limit=-1.2dB,aformat=sample_rates=48000:channel_layouts=stereo[aout]`);
-                    } else {
-                        filterParts.push(`[aextra]dynaudnorm=f=150:g=15:m=8:p=0.95,alimiter=limit=-1.2dB,aformat=sample_rates=48000:channel_layouts=stereo[aout]`);
-                    }
-                } else if (anyInputHasAudio) {
-                    // Native audio exists in clips, no extra audio file -- pass through directly
-                    filterParts.push(`${currentALabel}dynaudnorm=f=150:g=15:m=8:p=0.95,alimiter=limit=-1.2dB,aformat=sample_rates=48000:channel_layouts=stereo[aout]`);
+                    // Master mixed audio rendered by Web Audio API -- map cleanly with zero distortion or dynaudnorm artifacts
+                    filterParts.push(`[${audioIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo[aout]`);
+                } else if (useNativeClipAudio && currentALabel) {
+                    // No extra audio tracks or effects -- use native video audio pass-through cleanly
+                    filterParts.push(`${currentALabel}aformat=sample_rates=48000:channel_layouts=stereo[aout]`);
                 } else {
-                    // No audio at all -- generate silence so FFmpeg output mapping does not fail
+                    // No audio at all -- generate silence matching totalDuration so FFmpeg output mapping does not fail
                     const silenceDur = Math.max(0.1, parseFloat(totalDuration) || 1);
                     filterParts.push(`aevalsrc=0:d=${silenceDur.toFixed(3)}:s=48000:c=stereo[aout]`);
                 }
@@ -1727,7 +1774,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
 
                 const cmd = ffmpeg();
                 inputPaths.forEach(p => cmd.input(p));
-                if (audioPath && fs.existsSync(audioPath)) {
+                if (hasExtraAudioFile) {
                     cmd.input(audioPath);
                 }
                 // Add extra track image/video inputs
@@ -1779,8 +1826,9 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     })
                     .on('error', (err, stdout, stderr) => {
                         console.error('Direct render FFmpeg error:', err.message);
+                        if (stderr) console.error('Direct render FFmpeg stderr:', stderr);
                         session.status = 'error';
-                        session.error = err.message;
+                        session.error = (stderr && stderr.trim()) ? `${err.message}: ${stderr.slice(-250).trim()}` : err.message;
                         cleanupDir(tempDir);
                     })
                     .run();
@@ -1989,6 +2037,98 @@ setInterval(() => {
         }
     }
 }, 30 * 60 * 1000).unref();
+
+// ============================================================================
+// Audio Studio (/api/audio-studio/*)
+// A single-purpose audio editor.  It deliberately has its own sessions so the
+// existing EQ tool and video-editor audio controls remain completely unchanged.
+// ============================================================================
+const AUDIO_STUDIO_TEMP_DIR = path.join(DATA_DIR, 'temp_audio_studio');
+if (!fs.existsSync(AUDIO_STUDIO_TEMP_DIR)) fs.mkdirSync(AUDIO_STUDIO_TEMP_DIR);
+const audioStudioSessions = new Map();
+const studioNum = (v, lo, hi, d) => Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d;
+
+function audioStudioSession(req, res) {
+    const session = audioStudioSessions.get(String(req.query.session || ''));
+    if (!session) { res.status(400).json({ error: 'Session expired. Please select the file again.' }); return null; }
+    session.lastActive = Date.now();
+    return session;
+}
+
+app.post('/api/audio-studio/init', (req, res) => {
+    try {
+        const sessionId = `audiostudio_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const tempDir = path.join(AUDIO_STUDIO_TEMP_DIR, sessionId);
+        fs.mkdirSync(tempDir);
+        audioStudioSessions.set(sessionId, { tempDir, inputPath: null, originalName: 'audio', status: 'idle', percent: 0, lastActive: Date.now() });
+        res.json({ sessionId });
+    } catch (err) { res.status(500).json({ error: String(err.message || err) }); }
+});
+
+app.post('/api/audio-studio/upload', (req, res) => {
+    const session = audioStudioSession(req, res); if (!session) return;
+    const originalName = decodeURIComponent(req.query.filename || 'audio.wav');
+    const ext = (path.extname(originalName) || '.bin').replace(/[^.\w]/g, '').slice(0, 10) || '.bin';
+    const inputPath = path.join(session.tempDir, `input${ext}`);
+    const output = fs.createWriteStream(inputPath);
+    let failed = false;
+    const fail = err => { if (failed) return; failed = true; try { output.destroy(); } catch (_) {} if (!res.headersSent) res.status(500).json({ error: String(err.message || err) }); };
+    req.on('error', fail); output.on('error', fail);
+    output.on('finish', () => { if (!failed) { session.inputPath = inputPath; session.originalName = originalName; session.status = 'uploaded'; res.json({ ok: true, bytes: output.bytesWritten }); } });
+    req.pipe(output);
+});
+
+app.post('/api/audio-studio/render', express.json({ limit: '1mb' }), (req, res) => {
+    const session = audioStudioSession(req, res); if (!session) return;
+    if (!session.inputPath || !fs.existsSync(session.inputPath)) return res.status(400).json({ error: 'Select a file first.' });
+    if (session.status === 'rendering') return res.status(409).json({ error: 'Render already running.' });
+    const s = req.body || {}, duration = studioNum(s.durationSec, 0, 864000, 0);
+    const start = studioNum(s.trimStart, 0, Math.max(0, duration - 0.01), 0);
+    const end = studioNum(s.trimEnd, start + 0.01, duration || 864000, duration || 864000);
+    const volume = studioNum(s.volume, 0, 3, 1), speed = studioNum(s.speed, 0.5, 2, 1);
+    const fadeIn = studioNum(s.fadeIn, 0, 30, 0), fadeOut = studioNum(s.fadeOut, 0, 30, 0);
+    const clipDuration = Math.max(0.01, (end - start) / speed);
+    const filters = [`atrim=start=${start.toFixed(3)}:end=${end.toFixed(3)}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_rates=48000:channel_layouts=stereo'];
+    if (speed !== 1) filters.push(`atempo=${speed.toFixed(3)}`);
+    if (s.mute) filters.push('volume=0'); else if (volume !== 1) filters.push(`volume=${volume.toFixed(3)}`);
+    if (s.noiseReduce) filters.push(`afftdn=nr=${studioNum(s.noiseAmount, 1, 30, 12).toFixed(1)}:nf=-${studioNum(s.noiseFloor, 20, 80, 45).toFixed(1)}`);
+    if (s.voiceGate) filters.push(`agate=threshold=${Math.pow(10, studioNum(s.gateDb, -70, -10, -42) / 20).toFixed(6)}:ratio=10:attack=20:release=250`);
+    if (s.eq === 'voice') filters.push('highpass=f=80,equalizer=f=250:t=q:w=1:g=-3,equalizer=f=3000:t=q:w=1:g=3');
+    if (s.eq === 'bass') filters.push('lowshelf=f=120:g=6,highshelf=f=7000:g=-2');
+    if (s.eq === 'bright') filters.push('highpass=f=70,highshelf=f=4500:g=5');
+    if (s.normalize) filters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+    if (s.mono) filters.push('pan=mono|c0=0.5*c0+0.5*c1');
+    if (fadeIn) filters.push(`afade=t=in:st=0:d=${Math.min(fadeIn, clipDuration).toFixed(3)}`);
+    if (fadeOut) filters.push(`afade=t=out:st=${Math.max(0, clipDuration - fadeOut).toFixed(3)}:d=${Math.min(fadeOut, clipDuration).toFixed(3)}`);
+    const muteFrom = studioNum(s.muteFrom, 0, clipDuration, 0), muteTo = studioNum(s.muteTo, muteFrom, clipDuration, muteFrom);
+    if (s.rangeMute && muteTo > muteFrom) filters.push(`volume=enable='between(t,${muteFrom.toFixed(3)},${muteTo.toFixed(3)})':volume=0`);
+    let filterComplex = `[0:a]${filters.join(',')}[edited]`, audioMap = '[edited]';
+    const pauseAt = studioNum(s.pauseAt, 0, clipDuration, 0), pauseFor = studioNum(s.pauseFor, 0, 30, 0);
+    if (pauseFor > 0.01 && pauseAt > 0.01 && pauseAt < clipDuration) {
+        filterComplex += `;[edited]asplit=2[beforeSrc][afterSrc];[beforeSrc]atrim=end=${pauseAt.toFixed(3)},asetpts=PTS-STARTPTS[before];[afterSrc]atrim=start=${pauseAt.toFixed(3)},asetpts=PTS-STARTPTS[after];anullsrc=r=48000:cl=stereo,atrim=end=${pauseFor.toFixed(3)}[pause];[before][pause][after]concat=n=3:v=0:a=1[aout]`;
+        audioMap = '[aout]';
+    }
+    const outputKind = ['wav', 'mp3', 'video'].includes(s.output) ? s.output : 'mp3';
+    const base = (path.basename(session.originalName, path.extname(session.originalName)) || 'audio').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+    const sourceExt = path.extname(session.originalName).replace(/[^.\w]/g, '') || '.mp4';
+    const outExt = outputKind === 'video' ? sourceExt : `.${outputKind}`;
+    let outputPath = path.join(OUTPUT_DIR, `${base}_audio_studio${outExt}`);
+    for (let n = 1; fs.existsSync(outputPath); n++) outputPath = path.join(OUTPUT_DIR, `${base}_audio_studio_${n}${outExt}`);
+    const options = ['-filter_complex', filterComplex];
+    if (outputKind === 'video') options.push('-map', '0:v:0', '-map', audioMap, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
+    else if (outputKind === 'wav') options.push('-map', audioMap, '-vn', '-c:a', 'pcm_s16le');
+    else options.push('-map', audioMap, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k');
+    session.status = 'rendering'; session.percent = 0; session.error = null;
+    session.command = ffmpeg(session.inputPath).outputOptions(options).output(outputPath)
+        .on('progress', p => { const pct = Number(p.percent); if (Number.isFinite(pct)) session.percent = Math.min(99, Math.max(0, Math.round(pct))); })
+        .on('end', () => { session.status = 'done'; session.percent = 100; session.filename = path.basename(outputPath); session.downloadUrl = `/exports/${encodeURIComponent(session.filename)}`; session.command = null; })
+        .on('error', (err, _out, stderr) => { if (session.status === 'cancelled') return; console.error('Audio Studio render error:', stderr || err.message); session.status = 'error'; session.error = `FFmpeg error: ${err.message}`; session.command = null; try { fs.unlinkSync(outputPath); } catch (_) {} })
+        .run();
+    res.json({ ok: true });
+});
+
+app.get('/api/audio-studio/status', (req, res) => { const s = audioStudioSession(req, res); if (s) res.json({ status: s.status, percent: s.percent, downloadUrl: s.downloadUrl, filename: s.filename, error: s.error }); });
+app.post('/api/audio-studio/cancel', (req, res) => { const s = audioStudioSessions.get(String(req.query.session || '')); if (s) { s.status = 'cancelled'; try { if (s.command) s.command.kill('SIGKILL'); } catch (_) {} cleanupDir(s.tempDir); audioStudioSessions.delete(String(req.query.session || '')); } res.json({ ok: true }); });
 
 // --- AUTO-BLUR SENSITIVE INFO (YOUTUBE POLICY PROTECTION) ---
 const autoBlurJobs = new Map();

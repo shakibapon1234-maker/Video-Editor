@@ -439,16 +439,23 @@ document.addEventListener('DOMContentLoaded', () => {
         renderStatusText.innerText = 'অডিও ট্র্যাক সংগ্রহ ও প্রস্তুত করা হচ্ছে... (Collecting & preparing audio...)';
 
         try {
-            // Render offline mixed audio only if extra tracks (BGM, voiceover, etc.) or effects exist
+            // Render offline mixed audio if any extra tracks (video/audio in multitrack), BGM, voiceover, ducking, or effects exist
             let audioBase64 = null;
             const hasVoiceover = !!(state.voiceoverRecorded && state.voiceoverBlob);
             const hasBgMusic = Array.isArray(state.bgMusicTracks) && state.bgMusicTracks.length > 0;
-            const hasExtraTracks = Array.isArray(state.extraTracks) && state.extraTracks.some(t => t.type === 'audio' && (t.clips || []).length > 0);
+            const hasExtraTracks = Array.isArray(state.extraTracks) && state.extraTracks.some(t => 
+                !t.muted && (t.type === 'audio' || t.type === 'video') && (t.clips || []).length > 0
+            );
             const hasAudioEffects = !!(state.isNoiseCancelActive || state.isAiDenoiseActive || (state.videoVoiceChanger && state.videoVoiceChanger !== 'normal'));
-            const hasExtraAudio = hasVoiceover || hasBgMusic || hasExtraTracks || hasAudioEffects;
+            const duckIntervals = (typeof window.getMultitrackAudioDuckingIntervals === 'function')
+                ? window.getMultitrackAudioDuckingIntervals()
+                : [];
+            const hasDucking = Array.isArray(duckIntervals) && duckIntervals.length > 0;
+            const hasExtraAudio = hasVoiceover || hasBgMusic || hasExtraTracks || hasAudioEffects || hasDucking;
 
             if (hasExtraAudio && window.renderAudioOffline) {
                 try {
+                    renderStatusText.innerText = 'অডিও ট্র্যাক পূর্ণাঙ্গভাবে মিক্স করা হচ্ছে... (Rendering master audio...)';
                     const grandTotalFrames = Math.ceil(totalDuration * 30);
                     const audioBuffer = await window.renderAudioOffline(grandTotalFrames / 30);
                     if (audioBuffer) {
@@ -924,16 +931,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            const duckIntervals = (typeof window.getMultitrackAudioDuckingIntervals === 'function')
-                ? window.getMultitrackAudioDuckingIntervals()
-                : [];
-
+            // duckIntervals already evaluated above
             const resp = await fetch('/api/fast-direct-render', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     clips: clipsPayload,
                     audioBase64,
+                    audioIsMaster: !!audioBase64,
                     blurRegions: blurRegionsPayload,
                     duckIntervals,
                     textOverlays: textOverlaysPayload,

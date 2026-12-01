@@ -3949,20 +3949,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (track.type === 'image' || track.muted) continue;
                 for (let ci = 0; ci < (track.clips || []).length; ci++) {
                     const eclip = track.clips[ci];
-                    if (!eclip.file) continue;
+                    if (!eclip) continue;
+                    let clipMediaBlob = eclip.file || eclip.blob;
+                    if (!clipMediaBlob && eclip.url) {
+                        try {
+                            clipMediaBlob = await fetch(eclip.url).then(r => r.blob()).catch(() => null);
+                        } catch (_) {}
+                    }
+                    if (!clipMediaBlob) continue;
                     const trimDuration = Math.max(0, (eclip.sourceEnd || 0) - (eclip.sourceStart || 0));
                     if (trimDuration <= 0) continue;
                     try {
-                        const arrayBuffer = await eclip.file.arrayBuffer();
+                        const arrayBuffer = await (typeof clipMediaBlob.arrayBuffer === 'function' ? clipMediaBlob.arrayBuffer() : new Response(clipMediaBlob).arrayBuffer());
                         const decodeCtx = new (window.AudioContext || window.webkitAudioContext)();
-                        const clipBuffer = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+                        const clipBuffer = await decodeCtx.decodeAudioData(arrayBuffer);
                         await decodeCtx.close();
 
                         const source = offlineCtx.createBufferSource();
                         source.buffer = clipBuffer;
 
                         const trackGain = offlineCtx.createGain();
-                        trackGain.gain.setValueAtTime(Math.max(0, Math.min(1, track.volume !== undefined ? track.volume : 1)), 0);
+                        const clipVol = (typeof eclip.volume === 'number') ? eclip.volume : 1;
+                        const trkVol = (typeof track.volume === 'number') ? track.volume : 1;
+                        trackGain.gain.setValueAtTime(Math.max(0, Math.min(1, trkVol * clipVol)), 0);
 
                         source.connect(trackGain);
                         trackGain.connect(offlineCtx.destination);

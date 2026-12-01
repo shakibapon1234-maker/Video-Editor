@@ -2130,14 +2130,14 @@ document.addEventListener('DOMContentLoaded', () => {
             let sharedAudioBase64 = null;
             const hasVoiceover = !!(state.voiceoverRecorded && state.voiceoverBlob);
             const hasBgMusic = Array.isArray(state.bgMusicTracks) && state.bgMusicTracks.length > 0;
-            const hasExtraAudioTracks = Array.isArray(state.extraTracks) && state.extraTracks.some(t => t.type === 'audio' && (t.clips || []).length > 0);
+            const hasExtraAudioTracks = Array.isArray(state.extraTracks) && state.extraTracks.some(t => !t.muted && (t.type === 'audio' || t.type === 'video') && (t.clips || []).length > 0);
             const hasExtraAudio = hasVoiceover || hasBgMusic || hasExtraAudioTracks;
 
             if (!needsCanvasPipeline && hasExtraAudio && window.renderAudioOffline) {
                 if (statusText) statusText.innerText = 'অডিও মিক্স করা হচ্ছে... (Mixing project audio...)';
                 try {
                     const grandTotalFrames = Math.ceil(totalDuration * 30);
-                    const audioBuffer = await window.renderAudioOffline(grandTotalFrames / 30, { extraTracksOnly: true });
+                    const audioBuffer = await window.renderAudioOffline(grandTotalFrames / 30);
                     if (audioBuffer && window.v2aAudioBufferToWavBlob) {
                         const audioBlob = window.v2aAudioBufferToWavBlob(audioBuffer);
                         sharedAudioBase64 = await new Promise((resolve) => {

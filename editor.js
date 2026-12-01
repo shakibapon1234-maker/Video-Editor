@@ -1863,14 +1863,44 @@ document.addEventListener('DOMContentLoaded', () => {
             };
             img.src = fileURL;
         } else {
-            // Error handling for native WebView media player failure
-            state.video.onerror = (err) => {
+            // Error handling for native WebView media player failure with smart auto-transcode fallback
+            let hasAttemptedTranscode = false;
+            state.video.onerror = async (err) => {
                 console.error("Video load error: ", err);
                 const code = state.video.error ? state.video.error.code : 'unknown';
                 const msg = state.video.error ? state.video.error.message : '';
+
+                const filePath = (window.electronAPI && typeof window.electronAPI.getPathForFile === 'function')
+                    ? window.electronAPI.getPathForFile(file)
+                    : (file && file.path ? file.path : '');
+
+                if (!hasAttemptedTranscode && filePath) {
+                    hasAttemptedTranscode = true;
+                    console.log('[Studio Flow] Auto-transcoding unsupported video codec:', filePath);
+                    videoDropzone.querySelector('h3').innerText = "ভিডিও ফরম্যাট রূপান্তর হচ্ছে...";
+                    if (typeof showToast === 'function') {
+                        showToast('ভিডিও কোডেকটি স্টুডিও ফ্লো-এর উপযোগী করা হচ্ছে, কয়েক সেকেন্ড অপেক্ষা করুন...', 'info');
+                    }
+                    try {
+                        const resp = await fetch('http://localhost:4000/api/convert-compat', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ filePath })
+                        });
+                        const data = await resp.json();
+                        if (data && data.success && data.url) {
+                            console.log('[Studio Flow] Auto-transcode successful, loading converted URL:', data.url);
+                            setupVideoAndMetadata(data.url);
+                            return;
+                        }
+                    } catch (transcodeErr) {
+                        console.error('[Studio Flow] Auto-transcode failed:', transcodeErr);
+                    }
+                }
+
                 videoDropzone.querySelector('h3').innerText = originalText;
                 isVideoLoading = false;
-                alert(`ভিডিও লোড হতে পারেনি (Error Code: ${code}, Message: ${msg})। অন� গ� রহ করে MP4 ফরম� যাটের ফাইল ব� যবহার কর� ন।`);
+                alert(`ভিডিও লোড হতে পারেনি (Error Code: ${code}, Message: ${msg})। অনুগ্রহ করে MP4 ফরম্যাটের ফাইল ব্যবহার করুন।`);
             };
 
             const setupVideoAndMetadata = async (urlToLoad) => {
