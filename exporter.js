@@ -2934,6 +2934,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const acropFill = document.getElementById('acrop-fill');
     const acropStartVal = document.getElementById('acrop-start-val');
     const acropEndVal = document.getElementById('acrop-end-val');
+    const acropSetStartCurrentBtn = document.getElementById('acrop-set-start-current');
+    const acropSetEndCurrentBtn = document.getElementById('acrop-set-end-current');
     const acropFormatSelect = document.getElementById('acrop-format-select');
     const acropMp3Option = document.getElementById('acrop-mp3-option');
     const acropCropBtn = document.getElementById('acrop-crop-btn');
@@ -3171,6 +3173,29 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // Long audio is difficult to trim accurately by dragging a full-length
+    // slider. These controls copy the paused player's exact position into the
+    // Start/End field, while retaining the slider and manual time entry.
+    function acropSetBoundaryFromPlayer(boundary) {
+        if (!acropPreviewPlayer || !acropDuration || !acropStartSlider || !acropEndSlider) return;
+        const current = Math.max(0, Math.min(acropDuration, acropPreviewPlayer.currentTime || 0));
+        if (boundary === 'start') {
+            const end = parseFloat(acropEndSlider.value);
+            const value = Math.min(current, end - 0.05);
+            acropStartSlider.value = Math.max(0, value);
+            if (acropStartVal) acropStartVal.value = acropFormatTime(acropStartSlider.value);
+        } else {
+            const start = parseFloat(acropStartSlider.value);
+            const value = Math.max(current, start + 0.05);
+            acropEndSlider.value = Math.min(acropDuration, value);
+            if (acropEndVal) acropEndVal.value = acropFormatTime(acropEndSlider.value);
+        }
+        acropUpdateFill();
+    }
+
+    if (acropSetStartCurrentBtn) acropSetStartCurrentBtn.addEventListener('click', () => acropSetBoundaryFromPlayer('start'));
+    if (acropSetEndCurrentBtn) acropSetEndCurrentBtn.addEventListener('click', () => acropSetBoundaryFromPlayer('end'));
+
     attachTimeStepper('acrop-start-minus', 'acrop-start-plus', (delta) => {
         if (!acropDuration || !acropStartSlider || !acropEndSlider) return;
         let val = parseFloat(acropStartSlider.value) + delta;
@@ -3366,11 +3391,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const acropaddDropzone1 = document.getElementById('acropadd-dropzone-1');
     const acropaddFileInput1 = document.getElementById('acropadd-file-input-1');
     const acropaddDropzoneLabel1 = document.getElementById('acropadd-dropzone-label-1');
+    const acropaddDuration1 = document.getElementById('acropadd-duration-1');
     const acropaddRemoveBtn1 = document.getElementById('acropadd-remove-btn-1');
 
     const acropaddDropzone2 = document.getElementById('acropadd-dropzone-2') || document.getElementById('acropadd-dropzone');
     const acropaddFileInput2 = document.getElementById('acropadd-file-input-2') || document.getElementById('acropadd-file-input');
     const acropaddDropzoneLabel2 = document.getElementById('acropadd-dropzone-label-2') || document.getElementById('acropadd-dropzone-label');
+    const acropaddDuration2 = document.getElementById('acropadd-duration-2');
     const acropaddRemoveBtn2 = document.getElementById('acropadd-remove-btn-2') || document.getElementById('acropadd-remove-btn');
 
     const acropaddRemoveResultBtn = document.getElementById('acropadd-remove-result-btn');
@@ -3395,13 +3422,49 @@ document.addEventListener('DOMContentLoaded', () => {
     const acropaddPreviewPlayer = document.getElementById('acropadd-preview-player');
     const acropaddErrorBox = document.getElementById('acropadd-error-box');
     const acropaddErrorDesc = document.getElementById('acropadd-error-desc');
+    const acropaddDurationSummary = document.getElementById('acropadd-duration-summary');
 
     let acropaddFile1 = null;
     let acropaddFile2 = null;
+    let acropaddFile1Duration = null;
+    let acropaddFile2Duration = null;
     let acropaddLastDownloadURL = null;
 
+    function acropaddFormatDuration(seconds) {
+        if (!Number.isFinite(seconds) || seconds < 0) return 'সময় জানা যায়নি';
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const secs = Math.floor(seconds % 60);
+        return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}` : `${minutes}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function acropaddUpdateDurationSummary() {
+        if (!acropaddDurationSummary) return;
+        if (!Number.isFinite(acropaddFile1Duration) || !Number.isFinite(acropaddFile2Duration)) {
+            acropaddDurationSummary.innerText = 'দুইটি অডিও নির্বাচন করলে সম্ভাব্য আউটপুট সময় এখানে দেখা যাবে।';
+            return;
+        }
+        const isMix = acropaddModeSelect && acropaddModeSelect.value === 'mix';
+        const resultDuration = isMix
+            ? Math.max(acropaddFile1Duration, acropaddFile2Duration)
+            : acropaddFile1Duration + acropaddFile2Duration;
+        acropaddDurationSummary.innerText = isMix
+            ? `Mix / Overlay ফলের সময়: ${acropaddFormatDuration(resultDuration)} (দীর্ঘ অডিওটির সমান)`
+            : `Join ফলের সময়: ${acropaddFormatDuration(resultDuration)} (${acropaddFormatDuration(acropaddFile1Duration)} + ${acropaddFormatDuration(acropaddFile2Duration)})`;
+    }
+
+    function acropaddReadDuration(file, onReady) {
+        const url = URL.createObjectURL(file);
+        const probe = document.createElement('audio');
+        const cleanUp = () => URL.revokeObjectURL(url);
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => { const d = probe.duration; cleanUp(); onReady(Number.isFinite(d) ? d : null); };
+        probe.onerror = () => { cleanUp(); onReady(null); };
+        probe.src = url;
+    }
+
     function checkCombineBtnState() {
-        const has1 = !!(acropaddFile1 || acropSelectedFile);
+        const has1 = !!acropaddFile1;
         const has2 = !!acropaddFile2;
         if (acropaddCombineBtn) {
             acropaddCombineBtn.disabled = !(has1 && has2);
@@ -3443,6 +3506,17 @@ document.addEventListener('DOMContentLoaded', () => {
         acropaddFile1 = file;
         if (acropaddDropzoneLabel1) acropaddDropzoneLabel1.innerText = file.name;
         if (acropaddRemoveBtn1) acropaddRemoveBtn1.style.display = 'inline-flex';
+        acropaddFile1Duration = null;
+        if (acropaddDuration1) acropaddDuration1.style.display = 'none';
+        acropaddReadDuration(file, (duration) => {
+            if (acropaddFile1 !== file) return;
+            acropaddFile1Duration = duration;
+            if (acropaddDuration1 && duration !== null) {
+                acropaddDuration1.innerText = `সময়: ${acropaddFormatDuration(duration)}`;
+                acropaddDuration1.style.display = 'block';
+            }
+            acropaddUpdateDurationSummary();
+        });
         checkCombineBtnState();
     });
 
@@ -3454,6 +3528,17 @@ document.addEventListener('DOMContentLoaded', () => {
         acropaddFile2 = file;
         if (acropaddDropzoneLabel2) acropaddDropzoneLabel2.innerText = file.name;
         if (acropaddRemoveBtn2) acropaddRemoveBtn2.style.display = 'inline-flex';
+        acropaddFile2Duration = null;
+        if (acropaddDuration2) acropaddDuration2.style.display = 'none';
+        acropaddReadDuration(file, (duration) => {
+            if (acropaddFile2 !== file) return;
+            acropaddFile2Duration = duration;
+            if (acropaddDuration2 && duration !== null) {
+                acropaddDuration2.innerText = `সময়: ${acropaddFormatDuration(duration)}`;
+                acropaddDuration2.style.display = 'block';
+            }
+            acropaddUpdateDurationSummary();
+        });
         checkCombineBtnState();
     });
 
@@ -3461,8 +3546,11 @@ document.addEventListener('DOMContentLoaded', () => {
         acropaddRemoveBtn1.addEventListener('click', (e) => {
             e.stopPropagation();
             acropaddFile1 = null;
+            acropaddFile1Duration = null;
             if (acropaddDropzoneLabel1) acropaddDropzoneLabel1.innerText = 'Drag & Drop 1st Audio or Click';
+            if (acropaddDuration1) acropaddDuration1.style.display = 'none';
             acropaddRemoveBtn1.style.display = 'none';
+            acropaddUpdateDurationSummary();
             checkCombineBtnState();
         });
     }
@@ -3471,8 +3559,11 @@ document.addEventListener('DOMContentLoaded', () => {
         acropaddRemoveBtn2.addEventListener('click', (e) => {
             e.stopPropagation();
             acropaddFile2 = null;
+            acropaddFile2Duration = null;
             if (acropaddDropzoneLabel2) acropaddDropzoneLabel2.innerText = 'Drag & Drop 2nd Audio or Click';
+            if (acropaddDuration2) acropaddDuration2.style.display = 'none';
             acropaddRemoveBtn2.style.display = 'none';
+            acropaddUpdateDurationSummary();
             checkCombineBtnState();
         });
     }
@@ -3480,11 +3571,16 @@ document.addEventListener('DOMContentLoaded', () => {
     function resetAcropaddAll() {
         acropaddFile1 = null;
         acropaddFile2 = null;
+        acropaddFile1Duration = null;
+        acropaddFile2Duration = null;
         if (acropaddLastDownloadURL) { URL.revokeObjectURL(acropaddLastDownloadURL); acropaddLastDownloadURL = null; }
         if (acropaddDropzoneLabel1) acropaddDropzoneLabel1.innerText = 'Drag & Drop 1st Audio or Click';
         if (acropaddDropzoneLabel2) acropaddDropzoneLabel2.innerText = 'Drag & Drop 2nd Audio or Click';
         if (acropaddRemoveBtn1) acropaddRemoveBtn1.style.display = 'none';
         if (acropaddRemoveBtn2) acropaddRemoveBtn2.style.display = 'none';
+        if (acropaddDuration1) acropaddDuration1.style.display = 'none';
+        if (acropaddDuration2) acropaddDuration2.style.display = 'none';
+        acropaddUpdateDurationSummary();
         if (acropaddProgressBox) acropaddProgressBox.style.display = 'none';
         if (acropaddSuccessBox) acropaddSuccessBox.style.display = 'none';
         if (acropaddErrorBox) acropaddErrorBox.style.display = 'none';
@@ -3504,6 +3600,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const isMix = acropaddModeSelect.value === 'mix';
             if (acropaddMixVolumes) acropaddMixVolumes.style.display = isMix ? 'block' : 'none';
             if (acropaddOrderBox) acropaddOrderBox.style.display = isMix ? 'none' : 'block';
+            acropaddUpdateDurationSummary();
         });
     }
 
@@ -3529,7 +3626,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function runAcropaddCombine() {
-        const file1 = acropaddFile1 || acropSelectedFile;
+        const file1 = acropaddFile1;
         const file2 = acropaddFile2;
 
         if (!file1 || !file2) {

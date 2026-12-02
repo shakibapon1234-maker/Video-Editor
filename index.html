@@ -5311,6 +5311,11 @@
                                             </div>
                                         </div>
                                     </div>
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                                        <button id="acrop-set-start-current" class="btn btn-sm btn-outline" type="button"><i class="fa-solid fa-play"></i> বর্তমান প্লে-টাইম Start করুন</button>
+                                        <button id="acrop-set-end-current" class="btn btn-sm btn-outline" type="button"><i class="fa-solid fa-stop"></i> বর্তমান প্লে-টাইম End করুন</button>
+                                    </div>
+                                    <p class="help-text mt-1">অডিও চালিয়ে পছন্দের জায়গায় Pause করুন, তারপর Start বা End বোতাম চাপুন। সময়ের ঘরেও <strong>মিনিট:সেকেন্ড</strong> লিখতে পারেন, যেমন <strong>20:15</strong>।</p>
 
                                     <div class="control-group mt-3">
                                         <label>আউটপুট ফরম্যাট (Output Format)</label>
@@ -5363,6 +5368,9 @@
                             </div>
                             <div class="card-body">
                                 <p class="help-text">যেকোনো দুটি অডিও ফাইল যোগ করুন — এগুলোকে একটার পর একটা জোড়া লাগিয়ে (একটানা বাজবে) অথবা একসাথে মিশিয়ে (Overlay/Mix) নতুন একটি অডিও ফাইল (WAV বা MP3) হিসেবে ডাউনলোড করুন।</p>
+                                    <p class="help-text" style="padding: 10px 12px; border-left: 3px solid var(--primary); background: rgba(99,102,241,.08);">
+                                        <strong>সময় কীভাবে হবে?</strong> Join করলে দুই ফাইলের সময় <strong>যোগ</strong> হবে (২০ + ২২ = ৪২ মিনিট)। Mix / Overlay করলে দুটো একই সময়ে চলবে, তাই ফল হবে <strong>দীর্ঘ ফাইলটির</strong> সময়।
+                                    </p>
 
                                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 14px;">
                                     <!-- 1st Audio Dropzone -->
@@ -5373,6 +5381,7 @@
                                         <div class="file-selector-box" id="acropadd-dropzone-1" style="min-height: 95px; padding: 12px; cursor: pointer;">
                                             <i class="fa-solid fa-file-audio"></i>
                                             <span id="acropadd-dropzone-label-1" style="font-size: 12px; word-break: break-all;">Drag & Drop 1st Audio or Click</span>
+                                            <small id="acropadd-duration-1" style="display: none;"></small>
                                             <button class="btn btn-sm btn-outline mt-1" type="button" style="pointer-events: none;">Select 1st Audio</button>
                                             <button id="acropadd-remove-btn-1" class="btn btn-sm btn-outline mt-1" type="button" style="display: none; border-color: #f87171; color: #f87171; pointer-events: auto;">
                                                 <i class="fa-solid fa-xmark"></i> Remove
@@ -5389,6 +5398,7 @@
                                         <div class="file-selector-box" id="acropadd-dropzone-2" style="min-height: 95px; padding: 12px; cursor: pointer;">
                                             <i class="fa-solid fa-file-audio"></i>
                                             <span id="acropadd-dropzone-label-2" style="font-size: 12px; word-break: break-all;">Drag & Drop 2nd Audio or Click</span>
+                                            <small id="acropadd-duration-2" style="display: none;"></small>
                                             <button class="btn btn-sm btn-outline mt-1" type="button" style="pointer-events: none;">Select 2nd Audio</button>
                                             <button id="acropadd-remove-btn-2" class="btn btn-sm btn-outline mt-1" type="button" style="display: none; border-color: #f87171; color: #f87171; pointer-events: auto;">
                                                 <i class="fa-solid fa-xmark"></i> Remove
@@ -5439,6 +5449,8 @@
                                             <option value="mp3">MP3 (ছোট সাইজ, সব ডিভাইসে চলবে)</option>
                                         </select>
                                     </div>
+
+                                    <p id="acropadd-duration-summary" class="help-text mt-2" aria-live="polite">দুইটি অডিও নির্বাচন করলে সম্ভাব্য আউটপুট সময় এখানে দেখা যাবে।</p>
 
                                     <button id="acropadd-combine-btn" class="btn btn-primary btn-block mt-3" type="button" disabled>
                                         <i class="fa-solid fa-layer-group"></i> Combine Audio (অডিও একত্রিত করুন)
