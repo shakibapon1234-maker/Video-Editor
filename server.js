@@ -2649,6 +2649,9 @@ app.post('/api/blur-track/cancel/:jobId', (req, res) => {
     res.json({ ok: true });
 });
 
+// Register Smart Tutorial Cleaner API (FFmpeg silence + filler-blip scan & batch exporter)
+require('./smart-cleaner-api')(app, { ffmpegPath, DATA_DIR, OUTPUT_DIR });
+
 // Serve downloads folder
 app.use('/exports', express.static(OUTPUT_DIR));
 

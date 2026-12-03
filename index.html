@@ -143,6 +143,9 @@
                     <a href="audio-studio.html" class="btn btn-outline" data-tooltip="এক জায়গায় অডিও কাট, মিউট, নয়েজ রিডাকশন ও এক্সপোর্ট করুন" style="color: #34d399; border-color: rgba(52,211,153,0.45); background: rgba(16,185,129,0.08); text-decoration: none;">
                         <i class="fa-solid fa-wave-square"></i> Audio Studio
                     </a>
+                    <a href="smart-cleaner.html" class="btn btn-outline" data-tooltip="৪০+ মিনিটের ভিডিও থেকে স্বয়ংক্রিয়ভাবে গ্যাপ ও ছোট ও/আ শব্দ কেটে ক্লিন করুন" style="color: #fbbf24; border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); text-decoration: none;">
+                        <i class="fa-solid fa-scissors"></i> Smart Cleaner
+                    </a>
                     <button id="saved-projects-btn" class="btn btn-outline" data-tooltip="আপনার সংরক্ষিত প্রজেক্টসমূহের তালিকা দেখুন (Saved Video Projects)">
                         <i class="fa-solid fa-list-check"></i> Projects (প্রজেক্টসমূহ)
                     </button>
@@ -601,6 +604,9 @@
                                 <div style="margin: 8px 0 12px 0; padding: 8px 12px; background: rgba(56, 189, 248, 0.08); border-left: 3px solid #38bdf8; border-radius: 4px; font-size: 12px; color: #bae6fd; line-height: 1.4;">
                                     <i class="fa-solid fa-circle-info" style="color: #38bdf8; margin-right: 5px;"></i>
                                     <b>টিপস:</b> ভিডিও না কেটে যদি শুধু নীরব/বিরতির অংশগুলোর অডিও সম্পূর্ণ মিউট (সাইলেন্ট) করতে চান, তবে <b>Step 4 (Audio &amp; Voice)</b> এ গিয়ে <b>Noise Cancellation &amp; Voice Gate</b> অন করুন।
+                                </div>
+                                <div style="margin: 0 0 12px 0; padding: 9px 12px; background: rgba(245, 158, 11, 0.1); border-left: 3px solid #f59e0b; border-radius: 4px; font-size: 12px; color: #fde68a; line-height: 1.45;">
+                                    <b>⚡ ২০-৪০+ মিনিটের বড় টিউটোরিয়াল?</b> এখানে ব্রাউজার র‍্যাম বাঁচাতে <a href="smart-cleaner.html" style="color:#34d399; font-weight:700; text-decoration:underline;">Smart Tutorial Cleaner</a> ব্যবহার করুন — এটি কয়েক সেকেন্ডে গ্যাপ ও ছোট "ও/আ" শব্দ ধরে প্রিভিউ ও এক-পাস এক্সপোর্ট দেয়।
                                 </div>
                                 
                                 <div class="silence-trimmer-settings" style="border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 12px; margin-bottom: 12px;">
@@ -3721,6 +3727,20 @@
 
                     <!-- Step 4: Audio & Voice -->
                     <div class="step-panel" id="panel-4">
+                        <!-- Smart Tutorial Cleaner (Auto Silence + Filler Blip Remover) -->
+                        <div class="card mt-3" style="border: 1.5px solid rgba(245,158,11,0.45); background: linear-gradient(135deg, rgba(245,158,11,0.11) 0%, rgba(15,23,42,0.72) 100%);">
+                            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                                <div style="display: flex; align-items: center; gap: 10px;">
+                                    <i class="fa-solid fa-scissors card-icon" style="color: #fbbf24; font-size: 19px;"></i>
+                                    <h3 style="margin: 0; font-size: 16px;">Smart Tutorial Cleaner — অটো গ্যাপ ও "ও/আ" শব্দ কাটার</h3>
+                                </div>
+                                <span style="background: rgba(245,158,11,0.18); color: #fcd34d; font-size: 11px; padding: 2px 8px; border-radius: 4px; font-weight: 600;">⚡ ৪০ মিনিটের ভিডিওর জন্য</span>
+                            </div>
+                            <div class="card-body">
+                                <p style="font-size: 13px; color: #cbd5e1; margin-bottom: 12px; line-height: 1.55;">পুরো ভিডিও না শুনেই মাত্র কয়েক সেকেন্ডে সব নীরব গ্যাপ এবং ছোট "ও/আ/উম" শব্দ শনাক্ত করুন, শুধু সন্দেহজনক ক্লিপগুলো প্রিভিউ দেখে একসাথে নয়েজ ক্লিন ও এক্সপোর্ট করুন। চাইলে অফলাইন Whisper AI দিয়ে ট্রান্সক্রিপ্টও স্ক্যান করা যাবে।</p>
+                                <a href="smart-cleaner.html" class="btn btn-primary" style="background: linear-gradient(135deg, #f59e0b, #d97706); color: #0b1120; border: none; display: inline-flex; align-items: center; gap: 8px; font-weight: 700; text-decoration: none;"><i class="fa-solid fa-scissors"></i> Smart Cleaner খুলুন</a>
+                            </div>
+                        </div>
                         <!-- Unified standalone Audio Studio -->
                         <div class="card mt-3" style="border: 1.5px solid rgba(52,211,153,0.42); background: linear-gradient(135deg, rgba(16,185,129,0.11) 0%, rgba(15,23,42,0.7) 100%);">
                             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">

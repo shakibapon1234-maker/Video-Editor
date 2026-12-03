@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Smart Tutorial Cleaner — Studio Flow</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="smart-cleaner.css">
+</head>
+<body>
+  <main class="cleaner">
+    <header class="topbar">
+      <a href="index.html" class="back"><i class="fa-solid fa-arrow-left"></i> Video Editor</a>
+      <div class="title-wrap">
+        <h1><i class="fa-solid fa-scissors"></i> Smart Tutorial Cleaner</h1>
+        <p>৪০+ মিনিটের ভিডিও থেকে অপ্রয়োজনীয় গ্যাপ ও "ও/আ/উম" শব্দ স্বয়ংক্রিয়ভাবে খুঁজে কেটে ফেলুন — পুরো ভিডিও না শুনেই</p>
+      </div>
+    </header>
+
+    <section id="serverNotice" class="server-notice" hidden>
+      <i class="fa-solid fa-circle-exclamation"></i>
+      <div>
+        <strong>এই পেজটি সরাসরি file:// থেকে খোলা হয়েছে</strong>
+        <span>Video Editor চালু করে <code>http://localhost:4000/smart-cleaner.html</code> থেকে খুললে তবেই স্ক্যান ও এক্সপোর্ট কাজ করবে।</span>
+      </div>
+      <button id="openServerBtn" type="button">সার্ভারে খুলুন</button>
+    </section>
+
+    <section class="how-to">
+      <strong><i class="fa-solid fa-bolt"></i> কীভাবে কাজ করে:</strong>
+      <span>১. ভিডিও/অডিও দিন → ২. <b>দ্রুত স্ক্যান</b> দিয়ে কয়েক সেকেন্ডে সব গ্যাপ ও ছোট "ও/আ" শব্দ বের করুন → ৩. শুধু সন্দেহজনক অংশগুলো ▶ প্লে করে দেখে নিন → ৪. এক ক্লিকে এক্সপোর্ট করুন।</span>
+    </section>
+
+    <section class="drop" id="dropzone">
+      <i class="fa-solid fa-cloud-arrow-up"></i>
+      <strong>টিউটোরিয়াল ভিডিও বা অডিও ফাইল এখানে ড্রপ করুন</strong>
+      <span>অথবা ক্লিক করে সিলেক্ট করুন · MP4, MKV, MOV, WEBM, AVI, MP3, WAV, M4A</span>
+      <small>Core i5 ও 8 GB RAM-এর জন্য অপ্টিমাইজড — সরাসরি সার্ভারে লো-র‍্যাম FFmpeg দিয়ে প্রসেস হয়</small>
+      <input id="fileInput" type="file" accept="video/*,audio/*,.mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.aac,.ogg,.opus" hidden>
+    </section>
+
+    <section id="workspace" hidden>
+      <div class="filebar">
+        <span id="fileName">—</span>
+        <span id="fileState" class="file-state">প্রস্তুত হচ্ছে...</span>
+        <button id="changeFileBtn" type="button" class="quiet">অন্য ফাইল নিন</button>
+      </div>
+
+      <div class="grid">
+        <!-- Left column: Player + Scan Settings + Export -->
+        <div class="col-left">
+          <div class="panel">
+            <h2><i class="fa-solid fa-film"></i> প্রিভিউ প্লেয়ার</h2>
+            <video id="previewPlayer" controls preload="metadata"></video>
+            <div id="previewPhaseBadge" class="preview-phase" hidden></div>
+            <label class="toggle" style="margin-top:6px;">
+              <input id="previewContextCheck" type="checkbox" checked>
+              <span>প্রিভিউয়ের সময় আগে-পরে ০.৫ সেকেন্ডের কথা সহ শোনান <small>(আনচেক করলে শুধু যেটুকু কাটা যাবে সেটুকুই বাজবে)</small></span>
+            </label>
+            <p class="hint" id="previewHint">আগে-পরে শোনা কথাগুলো <b>কাটা হবে না</b> — শুধু মাঝের নির্দিষ্ট গ্যাপ বা "ও/আ" অংশটুকুই বাদ যাবে।</p>
+          </div>
+
+          <div class="panel">
+            <h2><i class="fa-solid fa-sliders"></i> স্ক্যান সেটিংস</h2>
+            <div class="setting">
+              <div class="setting-head">
+                <label for="thresholdSlider">নীরবতার সীমা (Silence Threshold)</label>
+                <output id="thresholdVal">-38 dB</output>
+              </div>
+              <input id="thresholdSlider" type="range" min="-60" max="-18" step="1" value="-38">
+              <small>ফ্যান/মাইকের হালকা নয়েজ থাকলে `-34 dB` থেকে `-38 dB` ভালো কাজ করে।</small>
+            </div>
+
+            <div class="setting">
+              <div class="setting-head">
+                <label for="minSilenceSlider">ন্যূনতম গ্যাপ (Min Silence Gap)</label>
+                <output id="minSilenceVal">0.75s</output>
+              </div>
+              <input id="minSilenceSlider" type="range" min="0.3" max="3.0" step="0.05" value="0.75">
+            </div>
+
+            <div class="setting">
+              <div class="setting-head">
+                <label for="paddingSlider">কথার আগে-পরে সেফটি বাফার (Padding)</label>
+                <output id="paddingVal">0.15s</output>
+              </div>
+              <input id="paddingSlider" type="range" min="0.0" max="0.4" step="0.05" value="0.15">
+              <small>কথার শুরু/শেষ যেন কেটে না যায়, তাই এইটুকু স্বাভাবিক বিরতি রাখা হবে।</small>
+            </div>
+
+            <label class="toggle">
+              <input id="detectFillersCheck" type="checkbox" checked>
+              <span><b>ছোট "ও / আ / উম" ও বিরতির শব্দও খুঁজুন</b> <small>(দুই পাশে নীরবতা থাকা ০.০৫–০.৭৫ সেকেন্ডের ছোট শব্দ)</small></span>
+            </label>
+
+            <div class="setting" id="fillerMaxBox">
+              <div class="setting-head">
+                <label for="maxFillerSlider">ছোট শব্দের সর্বোচ্চ দৈর্ঘ্য</label>
+                <output id="maxFillerVal">0.75s</output>
+              </div>
+              <input id="maxFillerSlider" type="range" min="0.30" max="1.30" step="0.05" value="0.75">
+            </div>
+
+            <button id="scanBtn" type="button" class="primary full">
+              <i class="fa-solid fa-magnifying-glass-chart"></i> ⚡ দ্রুত স্ক্যান শুরু করুন
+            </button>
+          </div>
+
+          <div class="panel">
+            <h2><i class="fa-solid fa-wand-magic-sparkles"></i> এক-পাস অডিও ক্লিন ও এক্সপোর্ট</h2>
+            <p class="hint">কাটার সাথে সাথেই চাইলে ভয়েস পরিষ্কার ও ভলিউম সমান করে একবারেই এক্সপোর্ট করুন:</p>
+            <label class="toggle"><input id="optNoiseReduce" type="checkbox"> <span>ব্যাকগ্রাউন্ড নয়েজ কমান (Fan/Hiss Reduction)</span></label>
+            <label class="toggle"><input id="optVoiceClarity" type="checkbox" checked> <span>Voice Clarity EQ (টিউটোরিয়ালের কথা স্পষ্ট করুন)</span></label>
+            <label class="toggle"><input id="optNormalize" type="checkbox"> <span>Loudness Normalize (-16 LUFS)</span></label>
+
+            <label class="select-row">
+              <span>আউটপুট ফরম্যাট</span>
+              <select id="outputFormat">
+                <option value="same">ভিডিও + ক্লিন অডিও (.mp4)</option>
+                <option value="mp3">শুধু অডিও (.mp3)</option>
+                <option value="wav">শুধু অডিও (.wav)</option>
+              </select>
+            </label>
+
+            <button id="exportBtn" type="button" class="primary full export-btn" disabled>
+              <i class="fa-solid fa-file-export"></i> নির্বাচিত অংশ বাদ দিয়ে এক্সপোর্ট করুন
+            </button>
+
+            <div id="exportProgressBox" class="progress-box" hidden>
+              <div class="progress-head">
+                <span id="exportStatus">প্রস্তুত হচ্ছে...</span>
+                <b id="exportPercent">0%</b>
+              </div>
+              <meter id="exportMeter" min="0" max="100" value="0"></meter>
+              <button id="exportCancelBtn" type="button" class="mini danger">বাতিল করুন</button>
+            </div>
+
+            <div id="exportDoneBox" class="done-box" hidden>
+              <div class="done-title"><i class="fa-solid fa-circle-check"></i> ক্লিন ভিডিও প্রস্তুত!</div>
+              <p id="exportSummaryText"></p>
+              <a id="downloadLink" class="download-btn" href="#" download>
+                <i class="fa-solid fa-download"></i> ফাইল ডাউনলোড করুন
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column: Results & Review -->
+        <div class="col-right">
+          <div class="panel stats-panel">
+            <div class="stat-box">
+              <span>মূল দৈর্ঘ্য</span>
+              <strong id="statOriginal">00:00</strong>
+            </div>
+            <div class="stat-box accent">
+              <span>বাদ যাচ্ছে</span>
+              <strong id="statRemoved">00:00</strong>
+            </div>
+            <div class="stat-box good">
+              <span>নতুন দৈর্ঘ্য</span>
+              <strong id="statFinal">00:00</strong>
+            </div>
+            <div class="stat-box">
+              <span>নির্বাচিত কাট</span>
+              <strong id="statCount">0</strong>
+            </div>
+          </div>
+
+          <div class="panel list-panel">
+            <div class="tabs">
+              <button type="button" class="tab active" data-tab="all">সবগুলো (<span id="countAll">0</span>)</button>
+              <button type="button" class="tab" data-tab="silence">নীরব গ্যাপ (<span id="countSilence">0</span>)</button>
+              <button type="button" class="tab" data-tab="filler">ছোট "ও/আ" শব্দ (<span id="countFiller">0</span>)</button>
+              <button type="button" class="tab" data-tab="ai">🤖 AI ট্রান্সক্রিপ্ট (<span id="countAi">0</span>)</button>
+            </div>
+
+            <div id="bulkBar" class="bulk-bar">
+              <button id="selectAllBtn" type="button" class="mini">সব টিক দিন</button>
+              <button id="selectSilencesOnlyBtn" type="button" class="mini">শুধু গ্যাপ টিক দিন</button>
+              <button id="deselectAllBtn" type="button" class="mini">সব আনটিক করুন</button>
+            </div>
+
+            <!-- AI Scan Sub-panel -->
+            <div id="aiPanel" class="ai-panel" hidden>
+              <div class="ai-banner">
+                <div>
+                  <strong>স্থানীয় Whisper AI ট্রান্সক্রিপ্ট ও "ও/আ/মানে" স্ক্যান</strong>
+                  <p>আপনার পিসিতে থাকা অফলাইন Whisper মডেল দিয়ে কথার টেক্সট ও মুখের ফিলার শব্দ (<i>মানে, ইয়ে, আচ্ছা, ও, আ, um, uh</i>) খুঁজবে। ৪০ মিনিটের ফাইলে Core i5 CPU-তে কয়েক মিনিট সময় নিতে পারে।</p>
+                </div>
+                <div class="ai-controls">
+                  <select id="aiModelSelect">
+                    <option value="base" selected>Whisper Base (দ্রুত ও ভারসাম্যপূর্ণ)</option>
+                    <option value="tiny">Whisper Tiny (সবচেয়ে দ্রুত)</option>
+                    <option value="small">Whisper Small (বেশি নির্ভুল, ধীর)</option>
+                  </select>
+                  <select id="aiLangSelect">
+                    <option value="auto" selected>Auto (বাংলা + English মিশ্র)</option>
+                    <option value="bn">বাংলা (Bengali)</option>
+                    <option value="en">English</option>
+                  </select>
+                  <button id="aiScanBtn" type="button" class="mini primary-mini">
+                    <i class="fa-solid fa-robot"></i> AI স্ক্যান শুরু করুন
+                  </button>
+                </div>
+              </div>
+              <div id="aiProgressBox" class="progress-box" hidden>
+                <div class="progress-head">
+                  <span id="aiStatusText">AI প্রস্তুত হচ্ছে...</span>
+                  <b id="aiPercent">0%</b>
+                </div>
+                <meter id="aiMeter" min="0" max="100" value="0"></meter>
+                <button id="aiCancelBtn" type="button" class="mini danger">AI স্ক্যান বাতিল</button>
+              </div>
+            </div>
+
+            <div id="itemsList" class="items-list">
+              <div class="empty-state">
+                <i class="fa-solid fa-wave-square"></i>
+                <p>ফাইল দিয়ে <b>দ্রুত স্ক্যান শুরু করুন</b> চাপলে এখানে সব নীরব গ্যাপ এবং ছোট "ও/আ" শব্দের তালিকা চলে আসবে।</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="smart-cleaner.js"></script>
+</body>
+</html>
