@@ -9,14 +9,18 @@
 <body>
   <main class="studio">
     <header><a href="index.html" class="back"><i class="fa-solid fa-arrow-left"></i> Video Editor</a><div><h1><i class="fa-solid fa-wave-square"></i> Audio Studio</h1><p>এক জায়গায় অডিও কাট, মিউট, ক্লিন ও এক্সপোর্ট করুন</p></div></header>
+    <section id="serverNotice" class="server-notice" hidden><i class="fa-solid fa-circle-exclamation"></i><div><strong>এই পেজটি সরাসরি ফাইল হিসেবে খোলা হয়েছে</strong><span>অডিও শোনা যাবে, কিন্তু প্রসেস/এক্সপোর্ট হবে না। Video Editor চালু করে <code>http://localhost:4000/audio-studio.html</code> থেকে খুলুন।</span></div><button id="openStudioServer" type="button">Studio খুলুন</button></section>
+    <section class="how-to" id="howTo"><strong><i class="fa-solid fa-list-check"></i> ব্যবহার করার সহজ নিয়ম</strong><span>১. একবার ফাইল যোগ করুন → ২. নিচে প্রয়োজনীয় পরিবর্তন করুন → ৩. শেষে একবার Export চাপুন। প্রতিটি কাজের জন্য নতুন করে upload করার দরকার নেই।</span></section>
     <section class="drop" id="dropzone"><i class="fa-solid fa-cloud-arrow-up"></i><strong>অডিও বা ভিডিও ফাইল এখানে ড্রপ করুন</strong><span>অথবা ক্লিক করে নির্বাচন করুন · MP3, WAV, M4A, AAC, OGG, MP4, MKV, MOV</span><input id="file" type="file" accept="audio/*,video/*,.m4a,.aac,.opus,.flac,.webm,.mkv,.mov" hidden></section>
     <section id="editor" hidden>
-      <div class="filebar"><span id="fileName">—</span><span id="duration">00:00</span><button id="change" class="quiet">ফাইল বদলান</button></div>
+      <div class="filebar"><span id="fileName">—</span><span id="duration">00:00</span><span id="fileState" class="file-state">প্রসেসিংয়ের জন্য প্রস্তুত হচ্ছে…</span><button id="change" class="quiet">ফাইল বদলান</button></div>
       <audio id="player" controls></audio>
       <div class="layout">
         <div class="panel wide"><h2><i class="fa-solid fa-scissors"></i> কাট ও টাইমিং</h2>
-          <div class="range"><label>শুরু <output id="startOut">0:00</output></label><input id="start" type="range" min="0" step="0.01" value="0"></div>
-          <div class="range"><label>শেষ <output id="endOut">0:00</output></label><input id="end" type="range" min="0" step="0.01" value="0"></div>
+          <p class="panel-help">Player-এ যেখানে আছেন, সেই সময়টি নিচের বাটনে বসান। তারপর <b>নির্বাচিত অংশ শুনুন</b> দিয়ে আগে যাচাই করুন।</p>
+          <div class="range"><label>শুরু <output id="startOut">0:00</output></label><div class="range-row"><input id="start" type="range" min="0" step="0.01" value="0"><button id="setStart" type="button" class="mini">বর্তমান সময়</button></div></div>
+          <div class="range"><label>শেষ <output id="endOut">0:00</output></label><div class="range-row"><input id="end" type="range" min="0" step="0.01" value="0"><button id="setEnd" type="button" class="mini">বর্তমান সময়</button></div></div>
+          <div class="trim-actions"><button id="previewTrim" type="button" class="mini primary-mini"><i class="fa-solid fa-play"></i> নির্বাচিত অংশ শুনুন</button><button id="resetTrim" type="button" class="mini">পুরো অডিও রাখুন</button></div>
           <div class="two"><label>Fade in <input id="fadeIn" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label><label>Fade out <input id="fadeOut" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label></div>
           <div class="two"><label>মাঝে বিরতি বসান <input id="pauseAt" type="number" min="0" step="0.1" value="0"> সেকেন্ডে</label><label>বিরতির দৈর্ঘ্য <input id="pauseFor" type="number" min="0" max="30" step="0.1" value="0"> সেকেন্ড</label></div>
           <small>বিরতির জায়গা ও দৈর্ঘ্য 0 থাকলে কোনো পরিবর্তন হবে না।</small>
@@ -37,8 +41,20 @@
           <label class="toggle"><input id="normalize" type="checkbox"> Loudness normalize (−16 LUFS)</label>
           <label class="toggle"><input id="mono" type="checkbox"> Mono output</label>
         </div>
+        <div class="panel music-panel"><h2><i class="fa-solid fa-music"></i> ব্যাকগ্রাউন্ড মিউজিক</h2>
+          <p class="panel-help">একটি গান যোগ করুন। voice-এর সঙ্গে মিশবে; চাইলে কথা বলার সময় গান নিজে থেকেই কমবে।</p>
+          <button id="musicPick" type="button" class="mini"><i class="fa-solid fa-plus"></i> অডিও/মিউজিক যোগ করুন</button><input id="musicFile" type="file" accept="audio/*,.m4a,.aac,.opus,.flac,.wav,.mp3,.ogg" multiple hidden>
+          <div id="musicInfo" class="music-info" hidden><span id="musicName"></span><button id="removeMusic" type="button" class="quiet">মুছুন</button></div>
+          <div id="musicControls" hidden>
+            <label>মিউজিক ভলিউম <output id="musicVolumeOut">25%</output><input id="musicVolume" type="range" min="0" max="100" value="25"></label>
+            <div class="two"><label>কত সেকেন্ডে শুরু <input id="musicStart" type="number" min="0" step="0.1" value="0"></label><label>Fade in <input id="musicFadeIn" type="number" min="0" max="30" step="0.1" value="1"></label></div>
+            <div class="two"><label>Fade out <input id="musicFadeOut" type="number" min="0" max="30" step="0.1" value="2"></label><label class="toggle compact"><input id="musicLoop" type="checkbox" checked> ভিডিও শেষ পর্যন্ত repeat</label></div>
+            <label class="toggle"><input id="musicDuck" type="checkbox" checked> কথা/মূল অডিও চললে মিউজিক কমবে (Auto Duck)</label>
+          </div>
+        </div>
         <div class="panel export"><h2><i class="fa-solid fa-file-export"></i> এক্সপোর্ট</h2>
           <label>ফরম্যাট <select id="output"><option value="mp3">MP3 — ছোট ফাইল</option><option value="wav">WAV — সর্বোচ্চ কোয়ালিটি</option><option value="video" id="videoOption">ভিডিও + নতুন অডিও</option></select></label>
+          <label id="removeVideoAudioLabel" class="toggle" hidden><input id="removeVideoAudio" type="checkbox"> ভিডিওর মূল অডিও সম্পূর্ণ বাদ দিন</label>
           <button id="render" class="primary"><i class="fa-solid fa-wand-magic-sparkles"></i> অডিও প্রসেস ও এক্সপোর্ট</button>
           <div id="progress" hidden><div><span id="status">প্রসেসিং…</span><b id="percent">0%</b></div><meter id="meter" min="0" max="100" value="0"></meter></div>
           <a id="download" class="download" hidden><i class="fa-solid fa-download"></i> ফাইল ডাউনলোড করুন</a>

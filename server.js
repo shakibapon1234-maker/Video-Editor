@@ -2078,6 +2078,19 @@ app.post('/api/audio-studio/upload', (req, res) => {
     req.pipe(output);
 });
 
+app.post('/api/audio-studio/upload-music', (req, res) => {
+    const session = audioStudioSession(req, res); if (!session) return;
+    const originalName = decodeURIComponent(req.query.filename || 'music.mp3');
+    const ext = (path.extname(originalName) || '.bin').replace(/[^.\w]/g, '').slice(0, 10) || '.bin';
+    const uploadIndex = Math.max(0, Math.min(7, Number(req.query.index) || 0));
+    const output = fs.createWriteStream(path.join(session.tempDir, `music_${uploadIndex}${ext}`));
+    let failed = false;
+    const fail = err => { if (failed) return; failed = true; try { output.destroy(); } catch (_) {} if (!res.headersSent) res.status(500).json({ error: String(err.message || err) }); };
+    req.on('error', fail); output.on('error', fail);
+    output.on('finish', () => { if (!failed) { session.musicPaths = session.musicPaths || []; session.musicPaths[uploadIndex] = output.path; session.musicPath = output.path; res.json({ ok: true }); } });
+    req.pipe(output);
+});
+
 app.post('/api/audio-studio/render', express.json({ limit: '1mb' }), (req, res) => {
     const session = audioStudioSession(req, res); if (!session) return;
     if (!session.inputPath || !fs.existsSync(session.inputPath)) return res.status(400).json({ error: 'Select a file first.' });
@@ -2090,7 +2103,7 @@ app.post('/api/audio-studio/render', express.json({ limit: '1mb' }), (req, res) 
     const clipDuration = Math.max(0.01, (end - start) / speed);
     const filters = [`atrim=start=${start.toFixed(3)}:end=${end.toFixed(3)}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_rates=48000:channel_layouts=stereo'];
     if (speed !== 1) filters.push(`atempo=${speed.toFixed(3)}`);
-    if (s.mute) filters.push('volume=0'); else if (volume !== 1) filters.push(`volume=${volume.toFixed(3)}`);
+    if (s.mute || s.removeVideoAudio) filters.push('volume=0'); else if (volume !== 1) filters.push(`volume=${volume.toFixed(3)}`);
     if (s.noiseReduce) filters.push(`afftdn=nr=${studioNum(s.noiseAmount, 1, 30, 12).toFixed(1)}:nf=-${studioNum(s.noiseFloor, 20, 80, 45).toFixed(1)}`);
     if (s.voiceGate) filters.push(`agate=threshold=${Math.pow(10, studioNum(s.gateDb, -70, -10, -42) / 20).toFixed(6)}:ratio=10:attack=20:release=250`);
     if (s.eq === 'voice') filters.push('highpass=f=80,equalizer=f=250:t=q:w=1:g=-3,equalizer=f=3000:t=q:w=1:g=3');
@@ -2103,6 +2116,28 @@ app.post('/api/audio-studio/render', express.json({ limit: '1mb' }), (req, res) 
     const muteFrom = studioNum(s.muteFrom, 0, clipDuration, 0), muteTo = studioNum(s.muteTo, muteFrom, clipDuration, muteFrom);
     if (s.rangeMute && muteTo > muteFrom) filters.push(`volume=enable='between(t,${muteFrom.toFixed(3)},${muteTo.toFixed(3)})':volume=0`);
     let filterComplex = `[0:a]${filters.join(',')}[edited]`, audioMap = '[edited]';
+    const musicPaths = (session.musicPaths || [session.musicPath]).filter(p => p && fs.existsSync(p)).slice(0, 8);
+    const useMusic = !!s.hasMusic && musicPaths.length > 0;
+    if (useMusic) {
+        const musicVol = studioNum(s.musicVolume, 0, 1, 0.25);
+        const musicStart = studioNum(s.musicStart, 0, clipDuration, 0);
+        const musicFadeIn = studioNum(s.musicFadeIn, 0, 30, 1);
+        const musicFadeOut = studioNum(s.musicFadeOut, 0, 30, 2);
+        // Normalize, optionally loop, delay, and trim the music to the edited clip.
+        let musicFilters = ['aformat=sample_rates=48000:channel_layouts=stereo'];
+        if (s.musicLoop) musicFilters.push('aloop=loop=-1:size=2147483647');
+        musicFilters.push(`atrim=end=${Math.max(0.01, clipDuration - musicStart).toFixed(3)}`, 'asetpts=PTS-STARTPTS');
+        if (musicFadeIn) musicFilters.push(`afade=t=in:st=0:d=${Math.min(musicFadeIn, clipDuration).toFixed(3)}`);
+        if (musicFadeOut) musicFilters.push(`afade=t=out:st=${Math.max(0, clipDuration - musicStart - musicFadeOut).toFixed(3)}:d=${Math.min(musicFadeOut, clipDuration).toFixed(3)}`);
+        musicFilters.push(`volume=${musicVol.toFixed(3)}`);
+        const musicLabels = [];
+        musicPaths.forEach((_, i) => { const label = `music${i}`; filterComplex += `;[${i + 1}:a]${musicFilters.join(',')},adelay=${Math.round(musicStart * 1000)}|${Math.round(musicStart * 1000)}[${label}]`; musicLabels.push(`[${label}]`); });
+        if (musicLabels.length > 1) filterComplex += `;${musicLabels.join('')}amix=inputs=${musicLabels.length}:duration=longest:normalize=0[music]`;
+        else filterComplex += `;${musicLabels[0]}anull[music]`;
+        if (s.musicDuck) filterComplex += ';[music][edited]sidechaincompress=threshold=0.04:ratio=8:attack=25:release=450[ducked];[edited][ducked]amix=inputs=2:duration=first:normalize=0[mixed]';
+        else filterComplex += ';[edited][music]amix=inputs=2:duration=first:normalize=0[mixed]';
+        audioMap = '[mixed]';
+    }
     const pauseAt = studioNum(s.pauseAt, 0, clipDuration, 0), pauseFor = studioNum(s.pauseFor, 0, 30, 0);
     if (pauseFor > 0.01 && pauseAt > 0.01 && pauseAt < clipDuration) {
         filterComplex += `;[edited]asplit=2[beforeSrc][afterSrc];[beforeSrc]atrim=end=${pauseAt.toFixed(3)},asetpts=PTS-STARTPTS[before];[afterSrc]atrim=start=${pauseAt.toFixed(3)},asetpts=PTS-STARTPTS[after];anullsrc=r=48000:cl=stereo,atrim=end=${pauseFor.toFixed(3)}[pause];[before][pause][after]concat=n=3:v=0:a=1[aout]`;
@@ -2115,11 +2150,16 @@ app.post('/api/audio-studio/render', express.json({ limit: '1mb' }), (req, res) 
     let outputPath = path.join(OUTPUT_DIR, `${base}_audio_studio${outExt}`);
     for (let n = 1; fs.existsSync(outputPath); n++) outputPath = path.join(OUTPUT_DIR, `${base}_audio_studio_${n}${outExt}`);
     const options = ['-filter_complex', filterComplex];
-    if (outputKind === 'video') options.push('-map', '0:v:0', '-map', audioMap, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
+    if (outputKind === 'video') {
+        if (s.removeVideoAudio && !useMusic) options.push('-map', '0:v:0', '-c:v', 'copy', '-an', '-movflags', '+faststart');
+        else options.push('-map', '0:v:0', '-map', audioMap, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
+    }
     else if (outputKind === 'wav') options.push('-map', audioMap, '-vn', '-c:a', 'pcm_s16le');
     else options.push('-map', audioMap, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k');
     session.status = 'rendering'; session.percent = 0; session.error = null;
-    session.command = ffmpeg(session.inputPath).outputOptions(options).output(outputPath)
+    let studioCommand = ffmpeg(session.inputPath);
+    if (useMusic) musicPaths.forEach(p => { studioCommand = studioCommand.input(p); });
+    session.command = studioCommand.outputOptions(options).output(outputPath)
         .on('progress', p => { const pct = Number(p.percent); if (Number.isFinite(pct)) session.percent = Math.min(99, Math.max(0, Math.round(pct))); })
         .on('end', () => { session.status = 'done'; session.percent = 100; session.filename = path.basename(outputPath); session.downloadUrl = `/exports/${encodeURIComponent(session.filename)}`; session.command = null; })
         .on('error', (err, _out, stderr) => { if (session.status === 'cancelled') return; console.error('Audio Studio render error:', stderr || err.message); session.status = 'error'; session.error = `FFmpeg error: ${err.message}`; session.command = null; try { fs.unlinkSync(outputPath); } catch (_) {} })

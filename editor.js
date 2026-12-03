@@ -1048,6 +1048,14 @@ window.VideoEditor = {
     logoY: 0.1,
     logoSize: 15, // percent of canvas width
     logoOpacity: 1.0,
+    // Logo visibility and appearance.  An empty end time means the logo stays
+    // visible through the end of the project.
+    logoStartTime: 0,
+    logoEndTime: null,
+    logoRotation: 0,
+    logoTiltX: 0,
+    logoTiltY: 0,
+    logoTint: '#ffffff',
     
     // Logo interaction
     isDraggingLogo: false,
@@ -2132,6 +2140,26 @@ document.addEventListener('DOMContentLoaded', () => {
             if (state.logoX === undefined || state.logoX === null) state.logoX = 0.77; // top right
             if (state.logoY === undefined || state.logoY === null) state.logoY = 0.08;
             if (!state.logoSize) state.logoSize = 18;
+            state.logoStartTime = 0;
+            state.logoEndTime = null;
+            state.logoRotation = 0;
+            state.logoTiltX = 0;
+            state.logoTiltY = 0;
+            state.logoTint = '#ffffff';
+            const logoTimingStart = document.getElementById('step1-logo-start-time');
+            const logoTimingEnd = document.getElementById('step1-logo-end-time');
+            const logoRotation = document.getElementById('step1-logo-rotation-slider');
+            const logoRotationValue = document.getElementById('step1-logo-rotation-val');
+            const logoTiltX = document.getElementById('step1-logo-tilt-x-slider');
+            const logoTiltY = document.getElementById('step1-logo-tilt-y-slider');
+            const logoTint = document.getElementById('step1-logo-tint-color');
+            if (logoTimingStart) logoTimingStart.value = 0;
+            if (logoTimingEnd) logoTimingEnd.value = '';
+            if (logoRotation) logoRotation.value = 0;
+            if (logoRotationValue) logoRotationValue.innerText = '0°';
+            if (logoTiltX) logoTiltX.value = 0;
+            if (logoTiltY) logoTiltY.value = 0;
+            if (logoTint) logoTint.value = '#ffffff';
             
             // Check if file is animated GIF -> parse frames so it cycles continuously!
             const isGif = file.type === 'image/gif' || (file.name && file.name.toLowerCase().endsWith('.gif'));
@@ -4310,6 +4338,27 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Reordering must move the clip object itself, never recreate it.  Local
+    // text, image/B-roll, sticker and shape overlays refer to `clipId`, so
+    // they automatically remain attached to the exact segment they were made
+    // for while its position in the finished timeline changes.
+    function reorderClipTimeline(fromIndex, targetIndex, placeAfter = false) {
+        const clips = state.clips || [];
+        if (fromIndex < 0 || targetIndex < 0 || fromIndex >= clips.length || targetIndex >= clips.length) return false;
+        let insertAt = targetIndex + (placeAfter ? 1 : 0);
+        if (fromIndex < insertAt) insertAt--;
+        if (insertAt === fromIndex) return false;
+
+        const moved = clips.splice(fromIndex, 1)[0];
+        clips.splice(insertAt, 0, moved);
+        renderClipTimeline();
+        if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
+        if (window.recordEditorHistory) window.recordEditorHistory('Clips reordered');
+        if (typeof showToast === 'function') showToast('সেগমেন্টের অবস্থান বদলানো হয়েছে—এর সাথে যুক্ত overlay-গুলোর timing ঠিক রাখা হয়েছে।');
+        return true;
+    }
+    window.reorderClipTimeline = reorderClipTimeline;
+
     function renderClipTimeline() {
         if (!clipTimelineListEl) return;
         clipTimelineListEl.innerHTML = '';
@@ -4333,6 +4382,7 @@ document.addEventListener('DOMContentLoaded', () => {
             block.style.display = 'flex';
             block.style.alignItems = 'center';
             block.style.justifyContent = 'space-between';
+            block.style.flexWrap = 'wrap';
             block.style.gap = '8px';
             block.style.padding = '8px 12px';
             block.style.borderRadius = '6px';
@@ -4421,19 +4471,89 @@ document.addEventListener('DOMContentLoaded', () => {
             block.appendChild(label);
             block.appendChild(removeBtn);
 
-            // Drag-to-reorder
-            block.addEventListener('dragstart', () => { draggedClipIndex = idx; });
-            block.addEventListener('dragover', (e) => e.preventDefault());
-            block.addEventListener('drop', (e) => {
+            // A local seek bar for every segment.  It maps local clip time to
+            // the master output timeline, so a seek here keeps text/image
+            // overlays in exactly the same timing model as export.
+            const seekWrap = document.createElement('div');
+            seekWrap.className = 'clip-local-seek';
+            seekWrap.style.flexBasis = '100%';
+            seekWrap.style.display = 'flex';
+            seekWrap.style.alignItems = 'center';
+            seekWrap.style.gap = '7px';
+            seekWrap.style.padding = '2px 2px 0';
+            const seekLabel = document.createElement('span');
+            seekLabel.innerText = 'সময় (s)';
+            seekLabel.style.fontSize = '10px';
+            seekLabel.style.color = '#94a3b8';
+            const localSeek = document.createElement('input');
+            localSeek.type = 'range';
+            localSeek.min = '0';
+            localSeek.max = String(Math.max(0.1, slot.duration));
+            localSeek.step = '0.1';
+            const activeLocalTime = clip.id === state.activeClipId
+                ? Math.max(0, Math.min(slot.duration, window.getClipOutputElapsedForSourceTime ? window.getClipOutputElapsedForSourceTime(clip, state.currentTime || 0) : ((state.currentTime || 0) - (clip.start || 0))))
+                : 0;
+            localSeek.value = String(activeLocalTime);
+            localSeek.title = 'এই segment-এর সময় টেনে নির্দিষ্ট জায়গায় যান';
+            localSeek.style.flex = '1';
+            localSeek.style.minWidth = '80px';
+            const localTimeInput = document.createElement('input');
+            localTimeInput.type = 'number';
+            localTimeInput.min = '0';
+            localTimeInput.max = String(Math.max(0.1, slot.duration));
+            localTimeInput.step = '0.1';
+            localTimeInput.value = activeLocalTime.toFixed(1);
+            localTimeInput.title = 'সেকেন্ড লিখে নির্দিষ্ট জায়গায় যান (10 মিনিট = 600)';
+            localTimeInput.style.width = '64px';
+            localTimeInput.style.height = '24px';
+            localTimeInput.style.fontSize = '11px';
+            const seekToLocalTime = (value) => {
+                const localTime = Math.max(0, Math.min(slot.duration, Number(value) || 0));
+                localSeek.value = String(localTime);
+                localTimeInput.value = localTime.toFixed(1);
+                seekEditorTimelineTo(slot.start + localTime);
+            };
+            localSeek.addEventListener('input', (e) => { e.stopPropagation(); seekToLocalTime(e.target.value); });
+            localSeek.addEventListener('click', e => e.stopPropagation());
+            localTimeInput.addEventListener('change', (e) => { e.stopPropagation(); seekToLocalTime(e.target.value); });
+            localTimeInput.addEventListener('click', e => e.stopPropagation());
+            seekWrap.appendChild(seekLabel);
+            seekWrap.appendChild(localSeek);
+            seekWrap.appendChild(localTimeInput);
+            block.appendChild(seekWrap);
+
+            // Drag-to-reorder. Dropping on the top half inserts before the
+            // segment; dropping on the bottom half inserts after it, including
+            // after the final segment.
+            block.addEventListener('dragstart', (e) => {
+                draggedClipIndex = idx;
+                block.classList.add('is-dragging');
+                if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', String(idx));
+                }
+            });
+            block.addEventListener('dragend', () => {
+                draggedClipIndex = null;
+                document.querySelectorAll('.clip-timeline-block').forEach(el => el.classList.remove('is-dragging', 'drop-before', 'drop-after'));
+            });
+            block.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 if (draggedClipIndex === null || draggedClipIndex === idx) return;
-                const moved = state.clips.splice(draggedClipIndex, 1)[0];
-                state.clips.splice(idx, 0, moved);
+                const after = e.clientY > block.getBoundingClientRect().top + block.getBoundingClientRect().height / 2;
+                block.classList.toggle('drop-before', !after);
+                block.classList.toggle('drop-after', after);
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            });
+            block.addEventListener('dragleave', () => block.classList.remove('drop-before', 'drop-after'));
+            block.addEventListener('drop', (e) => {
+                e.preventDefault();
+                const sourceIndex = draggedClipIndex !== null ? draggedClipIndex : Number(e.dataTransfer?.getData('text/plain'));
+                const after = e.clientY > block.getBoundingClientRect().top + block.getBoundingClientRect().height / 2;
+                block.classList.remove('drop-before', 'drop-after');
+                if (!Number.isInteger(sourceIndex) || sourceIndex === idx) return;
                 draggedClipIndex = null;
-                renderClipTimeline();
-                if (window.recordEditorHistory) {
-                    window.recordEditorHistory('Clips reordered');
-                }
+                reorderClipTimeline(sourceIndex, idx, after);
             });
 
             clipTimelineListEl.appendChild(block);
@@ -11059,7 +11179,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // --- Step C: Draw Watermark Logo ---
         // (Rendered after B-roll so logo always appears on top of fullscreen images)
-        if (state.logoImg) {
+        const logoStartTime = Math.max(0, Number(state.logoStartTime) || 0);
+        const logoEndTime = Number.isFinite(Number(state.logoEndTime)) && Number(state.logoEndTime) >= logoStartTime
+            ? Number(state.logoEndTime) : Infinity;
+        const logoRenderTime = Number(state.currentTime) || 0;
+        const isLogoVisibleAtCurrentTime = logoRenderTime >= logoStartTime && logoRenderTime <= logoEndTime;
+        if (state.logoImg && isLogoVisibleAtCurrentTime) {
             const logoW = canvasW * (state.logoSize / 100);
             const logoH = logoW * (state.logoImg.naturalHeight / state.logoImg.naturalWidth);
             
@@ -11075,7 +11200,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     drawable = getItemImageDrawable({ gifParsed: state.logoGifParsed }, state.currentTime || 0);
                 }
             }
-            state.ctx.drawImage(drawable, x, y, logoW, logoH);
+            // Draw around the centre so rotation and the two tilt controls work
+            // consistently in the live preview and the exported video.
+            const tiltX = (Number(state.logoTiltX) || 0) * Math.PI / 180;
+            const tiltY = (Number(state.logoTiltY) || 0) * Math.PI / 180;
+            state.ctx.translate(x + logoW / 2, y + logoH / 2);
+            state.ctx.rotate((Number(state.logoRotation) || 0) * Math.PI / 180);
+            // Canvas is 2D; this affine projection gives a practical 3D-tilt
+            // look without breaking export support in Chromium/Electron.
+            state.ctx.transform(1, Math.sin(tiltY) * 0.35, Math.sin(tiltX) * 0.35, Math.max(0.35, Math.cos(tiltX)), 0, 0);
+            state.ctx.drawImage(drawable, -logoW / 2, -logoH / 2, logoW, logoH);
+            if ((state.logoTint || '#ffffff').toLowerCase() !== '#ffffff') {
+                state.ctx.globalCompositeOperation = 'source-atop';
+                state.ctx.fillStyle = state.logoTint;
+                state.ctx.fillRect(-logoW / 2, -logoH / 2, logoW, logoH);
+            }
             state.ctx.restore();
             
             // Show interactive bounding box & resize handle in Step 1, Step 2, or during manipulation
@@ -25035,6 +25174,22 @@ document.addEventListener('DOMContentLoaded', () => {
             logoOpacitySlider.value = state.logoOpacity * 100;
             if (logoOpacityVal) logoOpacityVal.innerText = Math.round(state.logoOpacity * 100) + '%';
         }
+        const restoredLogoControls = {
+            start: document.getElementById('step1-logo-start-time'),
+            end: document.getElementById('step1-logo-end-time'),
+            rotation: document.getElementById('step1-logo-rotation-slider'),
+            rotationVal: document.getElementById('step1-logo-rotation-val'),
+            tiltX: document.getElementById('step1-logo-tilt-x-slider'),
+            tiltY: document.getElementById('step1-logo-tilt-y-slider'),
+            tint: document.getElementById('step1-logo-tint-color')
+        };
+        if (restoredLogoControls.start) restoredLogoControls.start.value = Number(state.logoStartTime) || 0;
+        if (restoredLogoControls.end) restoredLogoControls.end.value = state.logoEndTime ?? '';
+        if (restoredLogoControls.rotation) restoredLogoControls.rotation.value = Number(state.logoRotation) || 0;
+        if (restoredLogoControls.rotationVal) restoredLogoControls.rotationVal.innerText = (Number(state.logoRotation) || 0) + '°';
+        if (restoredLogoControls.tiltX) restoredLogoControls.tiltX.value = Number(state.logoTiltX) || 0;
+        if (restoredLogoControls.tiltY) restoredLogoControls.tiltY.value = Number(state.logoTiltY) || 0;
+        if (restoredLogoControls.tint) restoredLogoControls.tint.value = state.logoTint || '#ffffff';
 
         // Banners
         if (bannerStyleSelect) bannerStyleSelect.value = state.bannerStyle;
@@ -25332,6 +25487,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     logoY: state.logoY,
                     logoSize: state.logoSize,
                     logoOpacity: state.logoOpacity,
+                    logoStartTime: state.logoStartTime,
+                    logoEndTime: state.logoEndTime,
+                    logoRotation: state.logoRotation,
+                    logoTiltX: state.logoTiltX,
+                    logoTiltY: state.logoTiltY,
+                    logoTint: state.logoTint,
                     videoVolume: state.videoVolume,
                     voiceoverVolume: state.voiceoverVolume,
                     voiceoverProfile: state.voiceoverProfile,
@@ -26211,6 +26372,12 @@ document.addEventListener('DOMContentLoaded', () => {
         state.logoY = 0.1;
         state.logoSize = 15;
         state.logoOpacity = 1;
+        state.logoStartTime = 0;
+        state.logoEndTime = null;
+        state.logoRotation = 0;
+        state.logoTiltX = 0;
+        state.logoTiltY = 0;
+        state.logoTint = '#ffffff';
         state.videoVolume = 1;
         state.voiceoverVolume = 1;
         state.voiceoverProfile = 'none';
@@ -26670,6 +26837,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     logoY: state.logoY,
                     logoSize: state.logoSize,
                     logoOpacity: state.logoOpacity,
+                    logoStartTime: state.logoStartTime,
+                    logoEndTime: state.logoEndTime,
+                    logoRotation: state.logoRotation,
+                    logoTiltX: state.logoTiltX,
+                    logoTiltY: state.logoTiltY,
+                    logoTint: state.logoTint,
                     videoVolume: state.videoVolume,
                     voiceoverVolume: state.voiceoverVolume,
                     voiceoverProfile: state.voiceoverProfile,
@@ -29327,6 +29500,48 @@ document.addEventListener('DOMContentLoaded', () => {
                 drawFrame();
             });
         }
+
+        // Step 1: logo timing, transform and colour controls.  These use the
+        // same state as the renderer, so they also apply to exported frames.
+        const logoStartInput = document.getElementById('step1-logo-start-time');
+        const logoEndInput = document.getElementById('step1-logo-end-time');
+        const logoRotationSlider = document.getElementById('step1-logo-rotation-slider');
+        const logoRotationVal = document.getElementById('step1-logo-rotation-val');
+        const logoTiltXSlider = document.getElementById('step1-logo-tilt-x-slider');
+        const logoTiltYSlider = document.getElementById('step1-logo-tilt-y-slider');
+        const logoTintInput = document.getElementById('step1-logo-tint-color');
+        const logoDeleteBtn = document.getElementById('step1-logo-delete-btn');
+        const persistLogoEdit = () => {
+            drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
+        };
+        if (logoStartInput) {
+            logoStartInput.addEventListener('change', () => {
+                state.logoStartTime = Math.max(0, Number(logoStartInput.value) || 0);
+                if (state.logoEndTime !== null && state.logoEndTime < state.logoStartTime) state.logoEndTime = state.logoStartTime;
+                if (logoEndInput && state.logoEndTime !== null) logoEndInput.value = state.logoEndTime;
+                persistLogoEdit();
+            });
+        }
+        if (logoEndInput) {
+            logoEndInput.addEventListener('change', () => {
+                const raw = logoEndInput.value.trim();
+                state.logoEndTime = raw === '' ? null : Math.max(state.logoStartTime || 0, Number(raw) || 0);
+                if (state.logoEndTime !== null) logoEndInput.value = state.logoEndTime;
+                persistLogoEdit();
+            });
+        }
+        if (logoRotationSlider) logoRotationSlider.addEventListener('input', () => {
+            state.logoRotation = Number(logoRotationSlider.value) || 0;
+            if (logoRotationVal) logoRotationVal.innerText = state.logoRotation + '°';
+            persistLogoEdit();
+        });
+        if (logoTiltXSlider) logoTiltXSlider.addEventListener('input', () => { state.logoTiltX = Number(logoTiltXSlider.value) || 0; persistLogoEdit(); });
+        if (logoTiltYSlider) logoTiltYSlider.addEventListener('input', () => { state.logoTiltY = Number(logoTiltYSlider.value) || 0; persistLogoEdit(); });
+        if (logoTintInput) logoTintInput.addEventListener('input', () => { state.logoTint = logoTintInput.value || '#ffffff'; persistLogoEdit(); });
+        if (logoDeleteBtn) logoDeleteBtn.addEventListener('click', () => {
+            if (removeLogoBtn) removeLogoBtn.click();
+        });
     })();
 
 

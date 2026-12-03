@@ -123,6 +123,12 @@
             state.logoY = 0.08;
             state.logoSize = 18; // 18% width of canvas
             state.logoOpacity = 1.0;
+            state.logoStartTime = 0;
+            state.logoEndTime = null;
+            state.logoRotation = 0;
+            state.logoTiltX = 0;
+            state.logoTiltY = 0;
+            state.logoTint = '#ffffff';
 
             // Fetch as blob for state.logoFile so project exports retain the logo
             fetch(src)
@@ -156,6 +162,20 @@
             if (sizeVal) sizeVal.innerText = '18%';
             if (opacitySlider) opacitySlider.value = 100;
             if (opacityVal) opacityVal.innerText = '100%';
+            var startInput = document.getElementById('step1-logo-start-time');
+            var endInput = document.getElementById('step1-logo-end-time');
+            var rotationInput = document.getElementById('step1-logo-rotation-slider');
+            var rotationValue = document.getElementById('step1-logo-rotation-val');
+            var tiltXInput = document.getElementById('step1-logo-tilt-x-slider');
+            var tiltYInput = document.getElementById('step1-logo-tilt-y-slider');
+            var tintInput = document.getElementById('step1-logo-tint-color');
+            if (startInput) startInput.value = 0;
+            if (endInput) endInput.value = '';
+            if (rotationInput) rotationInput.value = 0;
+            if (rotationValue) rotationValue.innerText = '0°';
+            if (tiltXInput) tiltXInput.value = 0;
+            if (tiltYInput) tiltYInput.value = 0;
+            if (tintInput) tintInput.value = '#ffffff';
 
             if (typeof window.drawEditorFrame === 'function') window.drawEditorFrame();
             if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();

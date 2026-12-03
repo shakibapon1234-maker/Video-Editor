@@ -339,26 +339,6 @@
                                     </span>
                                 </div>
                             </div>
-                            <!-- GDS Quick Branding Badges Toolbar -->
-                            <div class="gds-branding-quickbar" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; padding: 7px 12px; background: rgba(15, 23, 42, 0.65); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.25); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);">
-                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                    <span style="font-size: 11.5px; font-weight: 700; color: #f1f5f9; display: inline-flex; align-items: center; gap: 5px;">
-                                        <i class="fa-solid fa-crown" style="color: #f59e0b;"></i> দ্রুত ব্র্যান্ডিং (Quick Badges):
-                                    </span>
-                                    <button id="quick-add-gds-logo-btn" class="btn btn-xs" title="অ্যানিমেটেড রেড জিফ লোগো যোগ করুন (যেকোনো জায়গায় ড্র্যাগ ও রিসাইজ করা যায়)" style="background: rgba(239, 68, 68, 0.22); border: 1px solid #ef4444; color: #fca5a5; padding: 4px 10px; border-radius: 5px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;" type="button">
-                                        <i class="fa-solid fa-circle" style="color: #ef4444; font-size: 9px;"></i> <span>+ রেড লোগো (Animated)</span>
-                                    </button>
-                                    <button id="quick-add-tutorial-banner-btn" class="btn btn-xs" title="টিউটোরিয়াল পারপাস অ্যানিমেটেড ব্যানার যোগ করুন" style="background: rgba(245, 158, 11, 0.22); border: 1px solid #f59e0b; color: #fde68a; padding: 4px 10px; border-radius: 5px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;" type="button">
-                                        <i class="fa-solid fa-triangle-exclamation" style="color: #f59e0b;"></i> <span>+ টিউটোরিয়াল নোটিস ব্যানার</span>
-                                    </button>
-                                    <button id="quick-add-contact-banner-btn" class="btn btn-xs" title="GDS Training Mode যোগাযোগ ও ফোন নাম্বার ব্যানার যোগ করুন" style="background: rgba(16, 185, 129, 0.22); border: 1px solid #10b981; color: #a7f3d0; padding: 4px 10px; border-radius: 5px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;" type="button">
-                                        <i class="fa-solid fa-phone" style="color: #10b981;"></i> <span>+ যোগাযোগ ও হেল্পলাইন</span>
-                                    </button>
-                                </div>
-                                <div style="font-size: 11px; color: #94a3b8; font-style: italic;">
-                                    💡 ক্লিক করে প্রিভিউ স্ক্রিনে ইচ্ছামতো ড্র্যাগ বা রিসাইজ করুন
-                                </div>
-                            </div>
                             <div class="clip-timeline-list" id="clip-timeline-list">
                                 <!-- Dynamically populated clip blocks -->
                             </div>
@@ -559,6 +539,31 @@
                                         </div>
                                         <input type="range" id="step1-logo-opacity-slider" min="10" max="100" value="100" style="width:100%; accent-color:#38bdf8;">
                                     </div>
+
+                                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px;">
+                                        <div class="control-group" style="margin:0;">
+                                            <label style="font-size:11px; color:#cbd5e1; display:block; margin-bottom:3px;">শুরুর সময় (সেকেন্ড)</label>
+                                            <input type="number" id="step1-logo-start-time" class="form-input" min="0" step="0.1" value="0" style="height:30px; font-size:12px;">
+                                        </div>
+                                        <div class="control-group" style="margin:0;">
+                                            <label style="font-size:11px; color:#cbd5e1; display:block; margin-bottom:3px;">শেষ সময় (খালি = শেষ পর্যন্ত)</label>
+                                            <input type="number" id="step1-logo-end-time" class="form-input" min="0" step="0.1" placeholder="ভিডিও শেষ" style="height:30px; font-size:12px;">
+                                        </div>
+                                    </div>
+
+                                    <div class="control-group" style="margin-top:10px;">
+                                        <div style="display:flex; justify-content:space-between; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;"><span>ঘোরানো (Rotation)</span><span id="step1-logo-rotation-val" style="font-weight:700; color:#38bdf8;">0°</span></div>
+                                        <input type="range" id="step1-logo-rotation-slider" min="-180" max="180" value="0" style="width:100%; accent-color:#38bdf8;">
+                                    </div>
+                                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+                                        <div class="control-group" style="margin:0;"><label style="font-size:11px; color:#cbd5e1;">3D Tilt X</label><input type="range" id="step1-logo-tilt-x-slider" min="-45" max="45" value="0" style="width:100%; accent-color:#a78bfa;"></div>
+                                        <div class="control-group" style="margin:0;"><label style="font-size:11px; color:#cbd5e1;">3D Tilt Y</label><input type="range" id="step1-logo-tilt-y-slider" min="-45" max="45" value="0" style="width:100%; accent-color:#a78bfa;"></div>
+                                    </div>
+                                    <div class="control-group" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                                        <label for="step1-logo-tint-color" style="font-size:11.5px; color:#cbd5e1;">লোগোর রং (Tint)</label>
+                                        <input type="color" id="step1-logo-tint-color" value="#ffffff" title="লোগোর রং পরিবর্তন করুন" style="width:42px; height:28px; padding:1px; cursor:pointer;">
+                                    </div>
+                                    <button type="button" id="step1-logo-delete-btn" class="btn btn-xs btn-outline" style="width:100%; margin-top:10px; padding:7px; color:#fca5a5; border-color:rgba(239,68,68,.55);"><i class="fa-solid fa-trash-can"></i> লোগোটি মুছুন</button>
                                 </div>
                                 </div>
                             </div>
