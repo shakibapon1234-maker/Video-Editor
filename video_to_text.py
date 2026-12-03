@@ -12,6 +12,7 @@ import subprocess
 import argparse
 import tempfile
 import shutil
+import re
 
 # Fix Windows console encoding so Bengali/emoji prints properly
 if sys.platform == "win32":
@@ -70,6 +71,36 @@ def format_timestamp(seconds):
     minutes  = minutes  %  60
     seconds  = seconds  %  60
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+def format_time_slot(seconds):
+    """Readable timestamp for the sentence-by-sentence text report."""
+    seconds = max(0, float(seconds or 0))
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(int(minutes), 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:05.2f}"
+
+def make_sentence_timestamps(entries):
+    """Split recognition segments into sentences and assign practical time slots.
+
+    Whisper gives segment times, not always one sentence per segment.  A
+    sentence inside a segment receives a proportional part of that segment's
+    duration, based on its character count. This preserves the exact segment
+    boundary and makes every line directly usable in the editor.
+    """
+    rows = []
+    for _, start, end, text in entries:
+        sentences = [s.strip() for s in re.split(r'(?<=[।.!?])\s+|\n+', text or '') if s.strip()]
+        if not sentences:
+            continue
+        duration = max(0.01, float(end) - float(start))
+        weights = [max(1, len(re.sub(r'\s+', '', sentence))) for sentence in sentences]
+        total_weight = sum(weights)
+        cursor = float(start)
+        for index, (sentence, weight) in enumerate(zip(sentences, weights)):
+            sentence_end = float(end) if index == len(sentences) - 1 else cursor + duration * weight / total_weight
+            rows.append((cursor, sentence_end, sentence))
+            cursor = sentence_end
+    return rows
 
 def safe_print(text, flush=True):
     try:
@@ -230,6 +261,7 @@ def convert_video_to_text(file_path, engine='auto', model_name='small'):
     base_name = os.path.splitext(file_path)[0]
     txt_path = os.path.abspath(f"{base_name}_transcript.txt")
     srt_path = os.path.abspath(f"{base_name}_subtitle.srt")
+    timed_txt_path = os.path.abspath(f"{base_name}_sentence_timestamps.txt")
 
     with open(txt_path, 'w', encoding='utf-8') as f:
         f.write(final_text)
@@ -239,11 +271,19 @@ def convert_video_to_text(file_path, engine='auto', model_name='small'):
             idx, s_time, e_time, text = item
             f.write(f"{idx}\n{format_timestamp(s_time)} --> {format_timestamp(e_time)}\n{text}\n\n")
 
+    sentence_rows = make_sentence_timestamps(srt_entries)
+    with open(timed_txt_path, 'w', encoding='utf-8') as f:
+        f.write("SENTENCE TIMESTAMPS\n")
+        f.write("=" * 68 + "\n\n")
+        for index, (s_time, e_time, text) in enumerate(sentence_rows, 1):
+            f.write(f"{index:03d}. [{format_time_slot(s_time)} → {format_time_slot(e_time)}] {text}\n")
+
     safe_print("\n========================================================")
     safe_print("[OK] সফল হয়েছে! ভিডিও থেকে টেক্সট তৈরি সম্পন্ন!")
     safe_print("========================================================")
     safe_print(f"[TXT ফাইল] {txt_path}")
     safe_print(f"[SRT ফাইল] {srt_path}\n")
+    safe_print(f"[Sentence সময়সহ TXT] {timed_txt_path}\n")
     safe_print("--------------------------------------------------------")
     safe_print("প্রিভিউ (প্রথম ৪০০ অক্ষর):")
     safe_print("--------------------------------------------------------")
@@ -252,11 +292,11 @@ def convert_video_to_text(file_path, engine='auto', model_name='small'):
 
     # Automatically open File Explorer and Notepad
     try:
-        subprocess.Popen(['explorer', '/select,', txt_path])
+        subprocess.Popen(['explorer', '/select,', timed_txt_path])
     except Exception:
         pass
     try:
-        os.startfile(txt_path)
+        os.startfile(timed_txt_path)
     except Exception:
         pass
 
