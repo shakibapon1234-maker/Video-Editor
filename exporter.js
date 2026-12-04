@@ -222,6 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
     })();
 
     const fastDirectRenderBtn = document.getElementById('fast-direct-render-btn');
+    const fastSeparateClipsRenderBtn = document.getElementById('fast-separate-clips-render-btn');
     const renderBtn = document.getElementById('render-btn');
     const renderProgressBox = document.getElementById('render-progress-box');
     const renderProgressFill = document.getElementById('render-progress-fill');
@@ -346,13 +347,42 @@ document.addEventListener('DOMContentLoaded', () => {
     if (fastDirectRenderBtn) {
         fastDirectRenderBtn.addEventListener('click', startFastDirectExport);
     }
+    if (fastSeparateClipsRenderBtn) {
+        fastSeparateClipsRenderBtn.addEventListener('click', startSeparateClipsFastExport);
+    }
     renderBtn.addEventListener('click', startExport);
 
     // Exposed for Phase 9 Multi-Aspect Batch Export (phase9.js)
     window.runExportPipeline = runExportPipeline;
     window.v2aAudioBufferToWavBlob = v2aAudioBufferToWavBlob;
 
-    async function startFastDirectExport() {
+    async function startSeparateClipsFastExport() {
+        const clips = (state.clips || []).filter(clip => clip && (Number(clip.end) - Number(clip.start)) > 0.05);
+        if (!clips.length) {
+            alert('আগে Timeline-এ অন্তত একটি বৈধ crop করা clip রাখুন।');
+            return;
+        }
+        if (!confirm(`${clips.length}টি clip আলাদা আলাদা MP4 হিসেবে Fast Render হবে। প্রতিটি ফাইল রেন্ডার শেষ হলে স্বয়ংক্রিয়ভাবে ডাউনলোড/সেভ হবে। শুরু করবেন?`)) return;
+
+        if (fastSeparateClipsRenderBtn) fastSeparateClipsRenderBtn.disabled = true;
+        try {
+            for (let index = 0; index < clips.length; index++) {
+                const clip = clips[index];
+                renderStatusText.innerText = `ক্লিপ ${index + 1}/${clips.length} আলাদা করে প্রস্তুত হচ্ছে...`;
+                await startFastDirectExport({
+                    clips: [clip],
+                    separateClip: clip,
+                    filenameSuffix: `_clip-${String(index + 1).padStart(2, '0')}`,
+                    skipMasterAudio: true
+                });
+            }
+        } finally {
+            if (fastSeparateClipsRenderBtn) fastSeparateClipsRenderBtn.disabled = false;
+        }
+    }
+
+    async function startFastDirectExport(options = {}) {
+        const exportClips = Array.isArray(options.clips) && options.clips.length ? options.clips : state.clips;
         if (!state.duration || !state.clips || state.clips.length === 0) {
             alert('ভিডিও লোড করে ট্রিম ও টাইমলাইন সাজিয়ে তারপর এক্সপোর্ট করুন।');
             return;
@@ -367,7 +397,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        const totalDuration = state.clips.reduce((sum, c) => sum + Math.max(0, c.end - c.start), 0);
+        const totalDuration = exportClips.reduce((sum, c) => sum + Math.max(0, c.end - c.start), 0);
         if (totalDuration <= 0) {
             alert('ক্লিপগুলোর ট্রিম রেঞ্জ সঠিক নয়। দয়া করে ট্রিম রেঞ্জ চেক করুন।');
             return;
@@ -451,7 +481,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? window.getMultitrackAudioDuckingIntervals()
                 : [];
             const hasDucking = Array.isArray(duckIntervals) && duckIntervals.length > 0;
-            const hasExtraAudio = hasVoiceover || hasBgMusic || hasExtraTracks || hasAudioEffects || hasDucking;
+            const hasExtraAudio = !options.skipMasterAudio && (hasVoiceover || hasBgMusic || hasExtraTracks || hasAudioEffects || hasDucking);
 
             if (hasExtraAudio && window.renderAudioOffline) {
                 try {
@@ -477,8 +507,8 @@ document.addEventListener('DOMContentLoaded', () => {
             setProgress(15);
             renderStatusText.innerText = 'ভিডিও ক্লিপগুলো প্রস্তুত করা হচ্ছে... (Preparing video clips...)';
             const clipsPayload = [];
-            for (let i = 0; i < state.clips.length; i++) {
-                const c = state.clips[i];
+            for (let i = 0; i < exportClips.length; i++) {
+                const c = exportClips[i];
                 let resolvedPath = c.filePath || '';
                 if (!resolvedPath && c.file) {
                     try {
@@ -520,7 +550,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!clipObj.filePath) {
                     const blobToRead = c.file || c.blob || (c.url ? await fetch(c.url).then(r => r.blob()).catch(() => null) : null);
                     if (blobToRead) {
-                        renderStatusText.innerText = `ক্লিপ ${i + 1}/${state.clips.length} প্রস্তুত করা হচ্ছে...`;
+                        renderStatusText.innerText = `ক্লিপ ${i + 1}/${exportClips.length} প্রস্তুত করা হচ্ছে...`;
                         clipObj.base64 = await new Promise((resolve) => {
                             const reader = new FileReader();
                             reader.onloadend = () => resolve(reader.result);
@@ -676,7 +706,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setProgress(25);
 
             const timestamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
-            const defaultFilename = `video_edited_${timestamp}.mp4`;
+            const defaultFilename = `video_edited_${timestamp}${options.filenameSuffix || ''}.mp4`;
 
             
             // --- Build a map of clipId -> globalTimelineStartSec for clip-relative overlay offsets ---
@@ -688,6 +718,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                 } catch (_) {}
             }
+            // Separate-clip export renders one timeline segment at t=0. Keep
+            // overlays attached to that clip, plus whole-video overlays, and
+            // translate whole-video timing into the segment's local clock.
+            const separateClipTimelineOffset = options.separateClip
+                ? (_clipGlobalStartMap[options.separateClip.id] || 0)
+                : 0;
 
             // --- Collect Text Overlays for Ultra-Fast FFmpeg drawtext ---
             const textOverlaysPayload = (Array.isArray(state.textOverlays) ? state.textOverlays : [])
@@ -697,13 +733,14 @@ document.addEventListener('DOMContentLoaded', () => {
                            && (!t.colorMode || t.colorMode === 'solid')
                            && (!t.curve || t.curve === 0)
                            && (!t.curvePoints || t.curvePoints.length === 0)
+                           && (!options.separateClip || !t.clipId || t.clipId === 'all' || t.clipId === options.separateClip.id)
                            && t.visualTemplate === 'standard')
                 .map(t => {
                     const tClipGlobalOff = (t.clipId && t.clipId !== 'all')
                         ? (_clipGlobalStartMap[t.clipId] || 0)
                         : 0;
-                    const tStartGlobal = Math.max(0, (typeof t.startSec === 'number' ? t.startSec : 0) + tClipGlobalOff);
-                    const tEndGlobal   = Math.max(tStartGlobal + 0.1, (typeof t.endSec === 'number' ? t.endSec : 9999) + tClipGlobalOff);
+                    const tStartGlobal = Math.max(0, (typeof t.startSec === 'number' ? t.startSec : 0) + tClipGlobalOff - separateClipTimelineOffset);
+                    const tEndGlobal   = Math.max(tStartGlobal + 0.1, (typeof t.endSec === 'number' ? t.endSec : 9999) + tClipGlobalOff - separateClipTimelineOffset);
                     return {
                         text: String(t.text || ''),
                         x: typeof t.x === 'number' ? t.x : 0.5,
@@ -785,10 +822,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 for (let bi = 0; bi < state.brollOverlays.length; bi++) {
                     const b = state.brollOverlays[bi];
                     if (!b) continue;
+                    if (options.separateClip && b.clipId && b.clipId !== 'all' && b.clipId !== options.separateClip.id) continue;
                     let bFilePath = b.filePath || (b.file && b.file.path) || '';
                     if (!bFilePath && b.name) {
                         if (/logo/i.test(b.name)) bFilePath = 'assets/branding/logo.gif';
-                        else if (/tutorial/i.test(b.name)) bFilePath = 'assets/branding/banner_tutorial.gif';
+                        else if (/tutorial/i.test(b.name)) bFilePath = 'assets/branding/banner_tutorial_neon.gif';
                         else if (/helpline|contact/i.test(b.name)) bFilePath = 'assets/branding/banner_contact.gif';
                     }
                     let bBase64 = null;
@@ -835,8 +873,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         const bClipGlobalOff = (b.clipId && b.clipId !== 'all')
                             ? (_clipGlobalStartMap[b.clipId] || 0)
                             : 0;
-                        const bStartGlobal = Math.max(0, (typeof b.startSec === 'number' ? b.startSec : 0) + bClipGlobalOff);
-                        const bEndGlobal   = Math.max(bStartGlobal + 0.1, (typeof b.endSec === 'number' ? b.endSec : totalDuration) + bClipGlobalOff);
+                        const bStartGlobal = Math.max(0, (typeof b.startSec === 'number' ? b.startSec : 0) + bClipGlobalOff - separateClipTimelineOffset);
+                        const bEndGlobal   = Math.max(bStartGlobal + 0.1, (typeof b.endSec === 'number' ? b.endSec : totalDuration) + bClipGlobalOff - separateClipTimelineOffset);
                         const bDur         = bEndGlobal - bStartGlobal;
 
                         extraTracksPayload.push({

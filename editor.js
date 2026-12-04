@@ -2207,8 +2207,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const db = await getDB();
             const tx = db.transaction(STORE_NAME, 'readwrite');
             const store = tx.objectStore(STORE_NAME);
+            // A project logo is saved with a project-prefixed key.  Removing
+            // only the old unscoped key made the logo come back after reload,
+            // while its Step 1 controls remained hidden.
+            const projectId = state.activeProjectId || (typeof activeProjId !== 'undefined' ? activeProjId : null);
             store.delete('logo');
-            if (activeProjId) store.delete('logo_' + activeProjId);
+            if (projectId) {
+                store.delete(projectId + '_logo');
+                store.delete('logo_' + projectId); // legacy key used by older builds
+                persistedProjectMedia.delete(projectId + '_logo');
+                persistedProjectMedia.delete('logo_' + projectId);
+            }
         } catch(e) {}
 
         if (typeof triggerAutoSave === 'function') triggerAutoSave();
@@ -21045,6 +21054,35 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // One deletion path for every image, GIF, text or video B-roll item.  This
+    // keeps the canvas selection, the normal B-roll inspector and autosave in
+    // sync (including branding assets added from the quick-action buttons).
+    function removeBrollOverlayById(id) {
+        const removed = (state.brollOverlays || []).find(item => String(item.id) === String(id));
+        if (!removed) return false;
+        if (removed.imageUrl && removed.imageUrl.startsWith('blob:')) URL.revokeObjectURL(removed.imageUrl);
+        if (removed.type === 'video') {
+            if (removed.videoUrl) URL.revokeObjectURL(removed.videoUrl);
+            if (removed.videoEl) {
+                removed.videoEl.pause();
+                removed.videoEl.src = '';
+                removed.videoEl.remove();
+            }
+        }
+        if (removed.type === 'gif' && removed.imageImg?.parentNode) removed.imageImg.parentNode.removeChild(removed.imageImg);
+
+        state.brollOverlays = state.brollOverlays.filter(item => String(item.id) !== String(id));
+        if (String(state.selectedBrollId) === String(id)) state.selectedBrollId = null;
+        renderBrollList();
+        if (brollTimingContainer) brollTimingContainer.style.display = 'none';
+        drawFrame();
+        if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
+        if (window.recordEditorHistory) window.recordEditorHistory('B-roll removed');
+        if (typeof showToast === 'function') showToast('ওভারলেটি মুছে ফেলা হয়েছে।', 'success');
+        return true;
+    }
+    window.removeBrollOverlayById = removeBrollOverlayById;
+
     function renderBrollList() {
         if (!brollListEl) return;
         brollListEl.innerHTML = '';
@@ -21182,20 +21220,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             deleteBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                state.brollOverlays = state.brollOverlays.filter(b => b.id !== item.id);
-                if (state.selectedBrollId === item.id) {
-                    state.selectedBrollId = state.brollOverlays.length > 0 ? state.brollOverlays[0].id : null;
-                }
-                renderBrollList();
-                if (state.selectedBrollId) {
-                    showBrollTimingFor(state.selectedBrollId);
-                } else if (brollTimingContainer) {
-                    brollTimingContainer.style.display = 'none';
-                }
-                drawFrame();
-                if (window.recordEditorHistory) {
-                    window.recordEditorHistory('B-roll deleted');
-                }
+                removeBrollOverlayById(item.id);
             });
 
             rightActions.appendChild(cloneBtn);
@@ -22020,28 +22045,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (deleteBrollBtn) {
         deleteBrollBtn.addEventListener('click', () => {
-            const removed = state.brollOverlays.find(b => b.id === state.selectedBrollId);
-            if (removed && removed.imageUrl) URL.revokeObjectURL(removed.imageUrl);
-            if (removed && removed.type === 'video') {
-                if (removed.videoUrl) URL.revokeObjectURL(removed.videoUrl);
-                if (removed.videoEl) {
-                    removed.videoEl.pause();
-                    removed.videoEl.src = '';
-                    removed.videoEl.remove();
-                }
-            }
-            if (removed && removed.type === 'gif' && removed.imageImg) {
-                // Remove the hosted <img> so the GIF stops decoding.
-                if (removed.imageImg.parentNode) removed.imageImg.parentNode.removeChild(removed.imageImg);
-            }
-            state.brollOverlays = state.brollOverlays.filter(b => b.id !== state.selectedBrollId);
-            state.selectedBrollId = null;
-            renderBrollList();
-            if (brollTimingContainer) brollTimingContainer.style.display = 'none';
-            drawFrame();
-            if (window.recordEditorHistory) {
-                window.recordEditorHistory('B-roll removed');
-            }
+            removeBrollOverlayById(state.selectedBrollId);
         });
     }
 
@@ -22176,6 +22180,16 @@ document.addEventListener('DOMContentLoaded', () => {
     window.onBrollSelected = function(id) {
         renderBrollList();
         showBrollTimingFor(id);
+
+        // Match text/image overlay behavior: selecting an item on the canvas
+        // should reveal its own inspector immediately, instead of leaving the
+        // user on the Step 1 quick-branding page with only a selection box.
+        if (typeof window.jumpToStep === 'function') window.jumpToStep(3);
+        if (typeof window.switchStep3Subtab === 'function') window.switchStep3Subtab('broll');
+        requestAnimationFrame(() => {
+            const inspector = document.getElementById('broll-timing-container');
+            if (inspector) inspector.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
     };
 
     // --- Sticker / Emoji Overlay Bindings (Phase 4A) ---
@@ -25160,11 +25174,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (logoControlCard) logoControlCard.style.display = 'block';
             if (logoImgPreview) logoImgPreview.src = state.logoImg.src;
             if (logoFilename) logoFilename.innerText = state.logoFile ? state.logoFile.name : 'watermark.png';
+            const step1Controls = document.getElementById('step1-logo-controls-box');
+            if (step1Controls) step1Controls.style.display = 'block';
         } else {
             if (logoPreviewBox) logoPreviewBox.style.display = 'none';
             if (logoDropzone) logoDropzone.style.display = 'flex';
             if (logoControlCard) logoControlCard.style.display = 'none';
             if (logoInput) logoInput.value = '';
+            const step1Controls = document.getElementById('step1-logo-controls-box');
+            if (step1Controls) step1Controls.style.display = 'none';
         }
         if (logoSizeSlider) {
             logoSizeSlider.value = state.logoSize;
@@ -29235,7 +29253,7 @@ document.addEventListener('DOMContentLoaded', () => {
             defaultY = 0.05;
             defaultW = 16;   // 16% of canvas width
         } else if (type === 'tutorial') {
-            gifPath = 'assets/branding/banner_tutorial.gif';
+            gifPath = 'assets/branding/banner_tutorial_neon.gif';
             name = 'Tutorial Purpose Notice';
             defaultX = 0.22; // Centered near top
             defaultY = 0.06;
@@ -29342,12 +29360,11 @@ document.addEventListener('DOMContentLoaded', () => {
             state.brollOverlays.push(newItem);
             state.selectedBrollId = newItem.id;
 
-            // Sync timing UI
-            if (window.syncStep1BannerTimingUI) {
-                window.syncStep1BannerTimingUI(newItem);
-            }
-
             if (typeof renderBrollList === 'function') renderBrollList();
+            // Branding assets are normal B-roll overlays.  Selecting one opens
+            // the same inspector (including its timing and Delete button) used
+            // by every other image/text overlay, and supports multiple copies.
+            if (typeof window.onBrollSelected === 'function') window.onBrollSelected(newItem.id);
             drawFrame();
             ensureAnimatedGifPreview();
             if (window.recordEditorHistory) window.recordEditorHistory('Branding badge added: ' + name);
@@ -29515,21 +29532,52 @@ document.addEventListener('DOMContentLoaded', () => {
             drawFrame();
             if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         };
-        if (logoStartInput) {
-            logoStartInput.addEventListener('change', () => {
-                state.logoStartTime = Math.max(0, Number(logoStartInput.value) || 0);
-                if (state.logoEndTime !== null && state.logoEndTime < state.logoStartTime) state.logoEndTime = state.logoStartTime;
-                if (logoEndInput && state.logoEndTime !== null) logoEndInput.value = state.logoEndTime;
-                persistLogoEdit();
+        const keepLogoTimeInputEditable = (input) => {
+            if (!input) return;
+            // Prevent editor-wide shortcuts and canvas interactions from
+            // stealing focus while the user enters a time value.
+            ['keydown', 'keyup', 'keypress', 'pointerdown', 'mousedown', 'click'].forEach(eventName => {
+                input.addEventListener(eventName, event => event.stopPropagation());
             });
+        };
+        keepLogoTimeInputEditable(logoStartInput);
+        keepLogoTimeInputEditable(logoEndInput);
+
+        const updateLogoStartTime = (normalize) => {
+            if (!logoStartInput || logoStartInput.value.trim() === '') return;
+            const value = Number(logoStartInput.value);
+            if (!Number.isFinite(value)) return;
+            state.logoStartTime = Math.max(0, value);
+            if (state.logoEndTime !== null && state.logoEndTime < state.logoStartTime) {
+                state.logoEndTime = state.logoStartTime;
+                if (logoEndInput) logoEndInput.value = state.logoEndTime;
+            }
+            if (normalize) logoStartInput.value = state.logoStartTime;
+            persistLogoEdit();
+        };
+        const updateLogoEndTime = (normalize) => {
+            if (!logoEndInput) return;
+            const raw = logoEndInput.value.trim();
+            if (raw === '') {
+                state.logoEndTime = null;
+                persistLogoEdit();
+                return;
+            }
+            const value = Number(raw);
+            if (!Number.isFinite(value)) return;
+            state.logoEndTime = Math.max(state.logoStartTime || 0, value);
+            if (normalize) logoEndInput.value = state.logoEndTime;
+            persistLogoEdit();
+        };
+        if (logoStartInput) {
+            logoStartInput.addEventListener('input', () => updateLogoStartTime(false));
+            logoStartInput.addEventListener('change', () => updateLogoStartTime(true));
+            logoStartInput.addEventListener('blur', () => updateLogoStartTime(true));
         }
         if (logoEndInput) {
-            logoEndInput.addEventListener('change', () => {
-                const raw = logoEndInput.value.trim();
-                state.logoEndTime = raw === '' ? null : Math.max(state.logoStartTime || 0, Number(raw) || 0);
-                if (state.logoEndTime !== null) logoEndInput.value = state.logoEndTime;
-                persistLogoEdit();
-            });
+            logoEndInput.addEventListener('input', () => updateLogoEndTime(false));
+            logoEndInput.addEventListener('change', () => updateLogoEndTime(true));
+            logoEndInput.addEventListener('blur', () => updateLogoEndTime(true));
         }
         if (logoRotationSlider) logoRotationSlider.addEventListener('input', () => {
             state.logoRotation = Number(logoRotationSlider.value) || 0;
@@ -29549,19 +29597,10 @@ document.addEventListener('DOMContentLoaded', () => {
     function syncStep1BannerTimingUI(item) {
         const card = document.getElementById('step1-banner-timing-card');
         if (!card) return;
-        if (!item || !item.id || !item.id.startsWith('gds_')) {
-            card.style.display = 'none';
-            return;
-        }
-
-        card.style.display = 'block';
-        const nameEl = document.getElementById('step1-timing-banner-name');
-        if (nameEl) nameEl.innerText = item.name || 'Branding Overlay';
-
-        const startInput = document.getElementById('step1-banner-start-val');
-        const endInput = document.getElementById('step1-banner-end-val');
-        if (startInput) startInput.value = formatSecToMinSec(item.startSec || 0);
-        if (endInput) endInput.value = formatSecToMinSec(item.endSec || 10);
+        // Kept as a harmless compatibility hook for older saved projects.
+        // Branding overlays now use the standard B-roll inspector instead of
+        // a second, separate timing/delete card.
+        card.style.display = 'none';
     }
     window.syncStep1BannerTimingUI = syncStep1BannerTimingUI;
 
@@ -29696,15 +29735,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const delBtn = document.getElementById('step1-banner-delete-btn');
         if (delBtn) {
             delBtn.addEventListener('click', () => {
-                const idx = (state.brollOverlays || []).findIndex(b => b.id === state.selectedBrollId);
-                if (idx !== -1) {
-                    state.brollOverlays.splice(idx, 1);
-                    state.selectedBrollId = null;
-                    const card = document.getElementById('step1-banner-timing-card');
-                    if (card) card.style.display = 'none';
-                    drawFrame();
-                    if (window.triggerAutoSave) window.triggerAutoSave();
-                    if (typeof showToast === 'function') showToast('ব্যানারটি মুছে ফেলা হয়েছে।');
+                if (typeof window.removeBrollOverlayById === 'function') {
+                    window.removeBrollOverlayById(state.selectedBrollId);
                 }
             });
         }
