@@ -15,6 +15,7 @@
         previewPlayer: $('previewPlayer'),
         previewPhaseBadge: $('previewPhaseBadge'),
         previewContextCheck: $('previewContextCheck'),
+        previewSpeedSelect: $('previewSpeedSelect'),
         thresholdSlider: $('thresholdSlider'),
         thresholdVal: $('thresholdVal'),
         minSilenceSlider: $('minSilenceSlider'),
@@ -51,6 +52,14 @@
         selectAllBtn: $('selectAllBtn'),
         selectSilencesOnlyBtn: $('selectSilencesOnlyBtn'),
         deselectAllBtn: $('deselectAllBtn'),
+        contextBar: $('contextBar'),
+        contextScopeSelect: $('contextScopeSelect'),
+        contextScanBtn: $('contextScanBtn'),
+        contextProgressBox: $('contextProgressBox'),
+        contextStatusText: $('contextStatusText'),
+        contextPercent: $('contextPercent'),
+        contextMeter: $('contextMeter'),
+        contextCancelBtn: $('contextCancelBtn'),
         aiPanel: $('aiPanel'),
         aiModelSelect: $('aiModelSelect'),
         aiLangSelect: $('aiLangSelect'),
@@ -71,10 +80,11 @@
     let aiFillers = [];
     let aiTranscript = []; // { id, start, end, duration, text, checked }
     let activeTab = 'all';
-    let previewRange = null; // { cutStart, cutEnd, stopAt }
+    let previewRange = null; // { mode: 'before'|'after', cutStart, cutEnd, stopAt, jumped }
     let previewRowEl = null;
     let exportPoller = null;
     let aiPoller = null;
+    let contextPoller = null;
 
     if (location.protocol === 'file:') {
         els.serverNotice.hidden = false;
@@ -153,6 +163,13 @@
             navigator.sendBeacon(`/api/smart-cleaner/cancel?session=${encodeURIComponent(sessionId)}`);
         }
 
+        clearInterval(contextPoller);
+        clearInterval(aiPoller);
+        clearInterval(exportPoller);
+        previewRange = null;
+        if (els.previewPhaseBadge) els.previewPhaseBadge.hidden = true;
+        if (els.contextProgressBox) els.contextProgressBox.hidden = true;
+        if (els.contextScanBtn) els.contextScanBtn.disabled = false;
         silences = [];
         fillers = [];
         aiFillers = [];
@@ -208,10 +225,28 @@
         }
     }
 
-    // Preview playback auto-stop & live cut/keep indicator
+    // Preview playback auto-stop, After-Cut jump, & live cut/keep indicator
+    if (els.previewSpeedSelect) {
+        els.previewSpeedSelect.addEventListener('change', () => {
+            els.previewPlayer.playbackRate = Number(els.previewSpeedSelect.value) || 1;
+        });
+    }
+
     els.previewPlayer.addEventListener('timeupdate', () => {
         if (!previewRange) return;
         const t = els.previewPlayer.currentTime;
+
+        if (previewRange.mode === 'after' && !previewRange.jumped && t >= previewRange.cutStart - 0.02) {
+            previewRange.jumped = true;
+            els.previewPlayer.currentTime = previewRange.cutEnd;
+            if (els.previewPhaseBadge) {
+                els.previewPhaseBadge.hidden = false;
+                els.previewPhaseBadge.className = 'preview-phase';
+                els.previewPhaseBadge.textContent = '⏭ মাঝের অংশ বাদ দিয়ে পরের কথা বাজছে...';
+            }
+            return;
+        }
+
         if (t >= previewRange.stopAt) {
             els.previewPlayer.pause();
             previewRange = null;
@@ -224,7 +259,12 @@
         }
         if (els.previewPhaseBadge) {
             els.previewPhaseBadge.hidden = false;
-            if (t >= previewRange.cutStart && t <= previewRange.cutEnd) {
+            if (previewRange.mode === 'after') {
+                els.previewPhaseBadge.className = 'preview-phase';
+                els.previewPhaseBadge.textContent = previewRange.jumped
+                    ? '⏭ কাটার পরের অংশ (এটি থাকবে)'
+                    : '👂 কাটার আগের অংশ (এরপর মাঝেরটুকু বাদ পড়বে)...';
+            } else if (t >= previewRange.cutStart && t <= previewRange.cutEnd) {
                 els.previewPhaseBadge.className = 'preview-phase cutting';
                 els.previewPhaseBadge.textContent = `✂️ এখন যেটুকু চলছে এটা বাদ যাবে (${fmtTime(previewRange.cutStart)} → ${fmtTime(previewRange.cutEnd)})`;
             } else if (t < previewRange.cutStart) {
@@ -237,15 +277,27 @@
         }
     });
 
-    function playSnippet(start, end, rowEl) {
+    function playSnippet(start, end, rowEl, mode = 'before') {
         if (previewRowEl) previewRowEl.classList.remove('playing');
         previewRowEl = rowEl || null;
         if (previewRowEl) previewRowEl.classList.add('playing');
 
+        const rate = els.previewSpeedSelect ? (Number(els.previewSpeedSelect.value) || 1) : 1;
+        els.previewPlayer.playbackRate = rate;
+
+        if (mode === 'after') {
+            const seekTo = Math.max(0, start - 1.0);
+            const stopAt = Math.min(totalDuration || end + 1.1, end + 1.1);
+            previewRange = { mode: 'after', cutStart: start, cutEnd: end, stopAt, jumped: false };
+            els.previewPlayer.currentTime = seekTo;
+            els.previewPlayer.play().catch(() => {});
+            return;
+        }
+
         const withContext = !els.previewContextCheck || els.previewContextCheck.checked;
-        const seekTo = withContext ? Math.max(0, start - 0.50) : start;
-        const stopAt = withContext ? Math.min(totalDuration || end + 0.40, end + 0.40) : Math.min(totalDuration || end, end);
-        previewRange = { cutStart: start, cutEnd: end, stopAt };
+        const seekTo = withContext ? Math.max(0, start - 1.0) : start;
+        const stopAt = withContext ? Math.min(totalDuration || end + 1.0, end + 1.0) : Math.min(totalDuration || end, end);
+        previewRange = { mode: 'before', cutStart: start, cutEnd: end, stopAt, jumped: false };
         els.previewPlayer.currentTime = seekTo;
         els.previewPlayer.play().catch(() => {});
     }
@@ -365,9 +417,99 @@
             activeTab = btn.dataset.tab;
             els.aiPanel.hidden = activeTab !== 'ai';
             els.bulkBar.hidden = activeTab === 'ai';
+            if (els.contextBar) els.contextBar.hidden = activeTab === 'ai';
             renderList();
         });
     });
+
+    // Targeted Context AI Scan (writes words before/inside/after each cut)
+    if (els.contextScanBtn) {
+        els.contextScanBtn.addEventListener('click', async () => {
+            if (!sessionId) return;
+            const scope = els.contextScopeSelect ? els.contextScopeSelect.value : 'fillers';
+            const targetItems = scope === 'fillers'
+                ? [...fillers]
+                : [...silences, ...fillers].sort((a, b) => a.start - b.start);
+
+            if (!targetItems.length) {
+                alert(scope === 'fillers'
+                    ? 'কোনো ছোট "ও/আ" শব্দ পাওয়া যায়নি। "সব গ্যাপ ও ছোট শব্দ যাচাই" সিলেক্ট করে দেখতে পারেন।'
+                    : 'আগে "দ্রুত স্ক্যান শুরু করুন" বাটনে চাপুন।');
+                return;
+            }
+
+            els.contextScanBtn.disabled = true;
+            els.contextProgressBox.hidden = false;
+            els.contextStatusText.textContent = `${targetItems.length}টি অংশের আগে-পরের কথা লেখা শুরু হচ্ছে...`;
+            els.contextPercent.textContent = '5%';
+            els.contextMeter.value = 5;
+
+            try {
+                const res = await fetch(`/api/smart-cleaner/context-scan?session=${encodeURIComponent(sessionId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        items: targetItems.map(x => ({ id: x.id, start: x.start, end: x.end, type: x.type })),
+                        model: els.aiModelSelect ? els.aiModelSelect.value : 'base',
+                        language: els.aiLangSelect ? els.aiLangSelect.value : 'auto'
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Context scan failed');
+
+                clearInterval(contextPoller);
+                contextPoller = setInterval(pollContextStatus, 900);
+            } catch (err) {
+                els.contextScanBtn.disabled = false;
+                els.contextStatusText.textContent = err.message;
+            }
+        });
+    }
+
+    async function pollContextStatus() {
+        if (!sessionId) return;
+        try {
+            const res = await fetch(`/api/smart-cleaner/context-status?session=${encodeURIComponent(sessionId)}`);
+            const data = await res.json();
+            els.contextPercent.textContent = `${data.percent || 0}%`;
+            els.contextMeter.value = data.percent || 0;
+            if (data.message) els.contextStatusText.textContent = data.message;
+
+            const ctxMap = data.contexts || {};
+            let updated = false;
+            [...silences, ...fillers].forEach(item => {
+                if (ctxMap[item.id]) {
+                    item.context = ctxMap[item.id];
+                    updated = true;
+                }
+            });
+            if (updated) renderList();
+
+            if (data.status === 'done') {
+                clearInterval(contextPoller);
+                els.contextScanBtn.disabled = false;
+                els.contextProgressBox.hidden = true;
+            } else if (data.status === 'error' || data.status === 'cancelled') {
+                clearInterval(contextPoller);
+                els.contextScanBtn.disabled = false;
+                if (data.status === 'error') {
+                    els.contextStatusText.textContent = data.error || 'কনটেক্সট যাচাই ব্যর্থ হয়েছে।';
+                } else {
+                    els.contextProgressBox.hidden = true;
+                }
+            }
+        } catch (_) {}
+    }
+
+    if (els.contextCancelBtn) {
+        els.contextCancelBtn.addEventListener('click', async () => {
+            if (!sessionId) return;
+            await fetch(`/api/smart-cleaner/context-cancel?session=${encodeURIComponent(sessionId)}`, { method: 'POST' });
+            clearInterval(contextPoller);
+            els.contextProgressBox.hidden = true;
+            els.contextScanBtn.disabled = false;
+        });
+    }
 
     // Bulk check buttons
     els.selectAllBtn.addEventListener('click', () => {
@@ -504,17 +646,60 @@
 
             info.append(time, meta);
 
+            if (item.context) {
+                const ctxBox = document.createElement('div');
+                ctxBox.className = 'ctx-box';
+                const beforeStr = item.context.beforeText ? `"${item.context.beforeText}"` : '(নীরবতা/শুরু)';
+                const afterStr = item.context.afterText ? `"${item.context.afterText}"` : '(নীরবতা/শেষ)';
+                const insideStr = item.context.insideText
+                    ? `"${item.context.insideText}"`
+                    : (item.type === 'silence' ? 'নীরব গ্যাপ' : 'অস্পষ্ট/শ্বাস বা "ও/আ" শব্দ');
+
+                const l1 = document.createElement('div');
+                l1.innerHTML = `<span class="ctx-keep">✓ থাকবে (আগে):</span> ${escapeText(beforeStr)}`;
+                const l2 = document.createElement('div');
+                l2.innerHTML = `<span class="ctx-cut">✂️ কাটা অংশে:</span> ${escapeText(insideStr)}`;
+                const l3 = document.createElement('div');
+                l3.innerHTML = `<span class="ctx-keep">✓ থাকবে (পরে):</span> ${escapeText(afterStr)}`;
+                ctxBox.append(l1, l2, l3);
+
+                if (item.context.likelySpeech) {
+                    const warn = document.createElement('span');
+                    warn.className = 'ctx-warn';
+                    warn.textContent = '⚠ সতর্কতা: ভেতরে আসল শব্দ থাকতে পারে — না শুনে টিক দেবেন না!';
+                    ctxBox.appendChild(warn);
+                }
+                info.appendChild(ctxBox);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'item-actions';
+
             const playBtn = document.createElement('button');
             playBtn.type = 'button';
             playBtn.className = 'play-btn';
-            playBtn.innerHTML = '<i class="fa-solid fa-play"></i> শুনুন';
-            playBtn.addEventListener('click', () => playSnippet(item.start, item.end, row));
+            playBtn.innerHTML = '<i class="fa-solid fa-play"></i> কাটার আগে';
+            playBtn.addEventListener('click', () => playSnippet(item.start, item.end, row, 'before'));
 
-            row.append(cb, badge, info, playBtn);
+            const afterBtn = document.createElement('button');
+            afterBtn.type = 'button';
+            afterBtn.className = 'play-btn after-btn';
+            afterBtn.title = 'মাঝের অংশটুকু বাদ দিয়ে শুনুন কেমন শোনায়';
+            afterBtn.innerHTML = '<i class="fa-solid fa-forward-step"></i> কাটার পর';
+            afterBtn.addEventListener('click', () => playSnippet(item.start, item.end, row, 'after'));
+
+            actions.append(playBtn, afterBtn);
+            row.append(cb, badge, info, actions);
             frag.appendChild(row);
         });
 
         els.itemsList.replaceChildren(frag);
+    }
+
+    function escapeText(str) {
+        return String(str).replace(/[&<>"']/g, s => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[s]));
     }
 
     // Export

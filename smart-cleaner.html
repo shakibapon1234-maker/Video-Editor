@@ -53,11 +53,21 @@
             <h2><i class="fa-solid fa-film"></i> প্রিভিউ প্লেয়ার</h2>
             <video id="previewPlayer" controls preload="metadata"></video>
             <div id="previewPhaseBadge" class="preview-phase" hidden></div>
-            <label class="toggle" style="margin-top:6px;">
-              <input id="previewContextCheck" type="checkbox" checked>
-              <span>প্রিভিউয়ের সময় আগে-পরে ০.৫ সেকেন্ডের কথা সহ শোনান <small>(আনচেক করলে শুধু যেটুকু কাটা যাবে সেটুকুই বাজবে)</small></span>
-            </label>
-            <p class="hint" id="previewHint">আগে-পরে শোনা কথাগুলো <b>কাটা হবে না</b> — শুধু মাঝের নির্দিষ্ট গ্যাপ বা "ও/আ" অংশটুকুই বাদ যাবে।</p>
+            <div class="preview-controls-row">
+              <label class="toggle" style="margin:0; border:0; padding:4px 0; flex:1;">
+                <input id="previewContextCheck" type="checkbox" checked>
+                <span>আগে-পরে ১ সেকেন্ড কথা সহ শোনান</span>
+              </label>
+              <label class="speed-pick">
+                <span>গতি:</span>
+                <select id="previewSpeedSelect">
+                  <option value="1" selected>1× স্বাভাবিক</option>
+                  <option value="0.75">0.75× ধীর</option>
+                  <option value="0.6">0.6× খুব ধীর</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint" id="previewHint"><b>⏭ কাটার পর</b> চাপলে মাঝের অংশটি লাফ দিয়ে বাদ দিয়ে শোনাবে—তাই সাথে সাথেই বুঝতে পারবেন কাজের কোনো শব্দ (যেমন "ছয়") বাদ পড়ল কি না।</p>
           </div>
 
           <div class="panel">
@@ -65,10 +75,10 @@
             <div class="setting">
               <div class="setting-head">
                 <label for="thresholdSlider">নীরবতার সীমা (Silence Threshold)</label>
-                <output id="thresholdVal">-38 dB</output>
+                <output id="thresholdVal">-40 dB</output>
               </div>
-              <input id="thresholdSlider" type="range" min="-60" max="-18" step="1" value="-38">
-              <small>ফ্যান/মাইকের হালকা নয়েজ থাকলে `-34 dB` থেকে `-38 dB` ভালো কাজ করে।</small>
+              <input id="thresholdSlider" type="range" min="-60" max="-18" step="1" value="-40">
+              <small>ডিফল্ট `-40 dB` নিরাপদ। ফ্যানের বেশি নয়েজ থাকলে `-35 dB` ব্যবহার করুন।</small>
             </div>
 
             <div class="setting">
@@ -82,10 +92,10 @@
             <div class="setting">
               <div class="setting-head">
                 <label for="paddingSlider">কথার আগে-পরে সেফটি বাফার (Padding)</label>
-                <output id="paddingVal">0.15s</output>
+                <output id="paddingVal">0.20s</output>
               </div>
-              <input id="paddingSlider" type="range" min="0.0" max="0.4" step="0.05" value="0.15">
-              <small>কথার শুরু/শেষ যেন কেটে না যায়, তাই এইটুকু স্বাভাবিক বিরতি রাখা হবে।</small>
+              <input id="paddingSlider" type="range" min="0.0" max="0.4" step="0.05" value="0.20">
+              <small>শব্দের শুরু-শেষ যেন কোনোভাবেই কেটে না যায়, তাই `0.20s` বাড়তি বাফার রাখা হয়েছে।</small>
             </div>
 
             <label class="toggle">
@@ -178,6 +188,33 @@
               <button id="selectAllBtn" type="button" class="mini">সব টিক দিন</button>
               <button id="selectSilencesOnlyBtn" type="button" class="mini">শুধু গ্যাপ টিক দিন</button>
               <button id="deselectAllBtn" type="button" class="mini">সব আনটিক করুন</button>
+            </div>
+
+            <!-- Targeted Context Text Inspector -->
+            <div id="contextBar" class="context-bar">
+              <div class="context-top">
+                <div class="context-info">
+                  <strong><i class="fa-solid fa-spell-check"></i> কথার আগে-পরে কী আছে টেক্সটে দেখুন (অফলাইন AI)</strong>
+                  <span>প্রতিটি কাটার আগে ও পরে কোন শব্দ থাকবে এবং মাঝখানে আসল কোনো শব্দ (যেমন "ছয়") আটকা পড়েছে কি না তা লিখে দেখাবে।</span>
+                </div>
+                <div class="context-actions">
+                  <select id="contextScopeSelect">
+                    <option value="fillers" selected>শুধু ছোট "ও/আ" শব্দগুলো যাচাই (অতি দ্রুত)</option>
+                    <option value="all">সব গ্যাপ ও ছোট শব্দ যাচাই</option>
+                  </select>
+                  <button id="contextScanBtn" type="button" class="mini primary-mini">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> আগে-পরের কথা লিখুন
+                  </button>
+                </div>
+              </div>
+              <div id="contextProgressBox" class="progress-box" hidden>
+                <div class="progress-head">
+                  <span id="contextStatusText">যাচাই হচ্ছে...</span>
+                  <b id="contextPercent">0%</b>
+                </div>
+                <meter id="contextMeter" min="0" max="100" value="0"></meter>
+                <button id="contextCancelBtn" type="button" class="mini danger">বাতিল</button>
+              </div>
             </div>
 
             <!-- AI Scan Sub-panel -->

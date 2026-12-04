@@ -22,7 +22,8 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
         const cutoff = Date.now() - 4 * 60 * 60 * 1000;
         for (const [id, sess] of sessions.entries()) {
             const busy = (sess.exportJob && sess.exportJob.status === 'running') ||
-                         (sess.aiJob && sess.aiJob.status === 'running');
+                         (sess.aiJob && sess.aiJob.status === 'running') ||
+                         (sess.contextJob && sess.contextJob.status === 'running');
             if (!busy && sess.lastActive < cutoff) {
                 cleanupSession(id);
             }
@@ -39,6 +40,7 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
         if (!sess) return;
         try { if (sess.exportJob && sess.exportJob.proc) sess.exportJob.proc.kill('SIGKILL'); } catch (_) {}
         try { if (sess.aiJob && sess.aiJob.proc) sess.aiJob.proc.kill('SIGKILL'); } catch (_) {}
+        try { if (sess.contextJob && sess.contextJob.proc) sess.contextJob.proc.kill('SIGKILL'); } catch (_) {}
         cleanupDir(sess.tempDir);
         sessions.delete(id);
     }
@@ -201,8 +203,8 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
                         rawDuration: Number(islandDur.toFixed(3)),
                         gapBefore: Number(leftSil.duration.toFixed(2)),
                         gapAfter: Number(rightSil.duration.toFixed(2)),
-                        label: 'ছোট শব্দ ("ও / আ / বিরতি" সন্দেহ)',
-                        checked: true
+                        label: 'ছোট শব্দ ("ও / আ" হতে পারে — শুনে নিশ্চিত হয়ে টিক দিন)',
+                        checked: false
                     });
                 }
             }
@@ -312,6 +314,7 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
                 originalName: 'video.mp4',
                 mediaInfo: null,
                 aiJob: null,
+                contextJob: null,
                 exportJob: null,
                 lastActive: Date.now()
             });
@@ -382,9 +385,9 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
         }
 
         const body = req.body || {};
-        const thresholdDb = clampNum(body.thresholdDb, -60, -15, -38);
+        const thresholdDb = clampNum(body.thresholdDb, -60, -15, -40);
         const minSilenceSec = clampNum(body.minSilenceSec, 0.25, 5.0, 0.75);
-        const paddingSec = clampNum(body.paddingSec, 0.0, 0.5, 0.15);
+        const paddingSec = clampNum(body.paddingSec, 0.0, 0.5, 0.20);
         const detectFillers = body.detectFillers !== false;
         const maxFillerDurSec = clampNum(body.maxFillerDurSec, 0.25, 1.5, 0.75);
         const minGapAroundFillerSec = clampNum(body.minGapAroundFillerSec, 0.12, 1.5, 0.22);
@@ -543,6 +546,130 @@ module.exports = function registerSmartCleanerApi(app, { ffmpegPath, DATA_DIR, O
             sess.aiJob.status = 'cancelled';
             if (sess.aiJob.proc) {
                 try { sess.aiJob.proc.kill('SIGKILL'); } catch (_) {}
+            }
+        }
+        res.json({ ok: true });
+    });
+
+    // 5B. Targeted Context Transcription around flagged cut items
+    app.post('/api/smart-cleaner/context-scan', express.json({ limit: '5mb' }), (req, res) => {
+        const sess = getSession(req, res);
+        if (!sess) return;
+        if (!sess.inputPath || !fs.existsSync(sess.inputPath)) {
+            return res.status(400).json({ error: 'আগে একটি ফাইল নির্বাচন করুন।' });
+        }
+        if (sess.contextJob && sess.contextJob.status === 'running') {
+            return res.status(409).json({ error: 'কনটেক্সট যাচাই ইতিমধ্যে চলছে।' });
+        }
+
+        const body = req.body || {};
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (!items.length) {
+            return res.status(400).json({ error: 'যাচাই করার মতো কোনো আইটেম নেই।' });
+        }
+
+        const modelName = ['tiny', 'base', 'small'].includes(body.model) ? body.model : 'base';
+        const language = typeof body.language === 'string' && body.language !== 'auto' ? body.language : '';
+        const scriptPath = path.join(__dirname, 'smart_cleaner_context.py');
+        if (!fs.existsSync(scriptPath)) {
+            return res.status(500).json({ error: 'smart_cleaner_context.py পাওয়া যায়নি।' });
+        }
+
+        const itemsPath = path.join(sess.tempDir, `ctx_items_${Date.now()}.json`);
+        fs.writeFileSync(itemsPath, JSON.stringify(items), 'utf8');
+
+        const job = {
+            status: 'running',
+            percent: 5,
+            message: 'আগে-পরের কথা যাচাই শুরু হচ্ছে...',
+            contexts: {},
+            error: null,
+            proc: null
+        };
+        sess.contextJob = job;
+
+        const args = [scriptPath, sess.inputPath, itemsPath, '--model', modelName, '--ffmpeg', ffmpegPath];
+        if (language) args.push('--language', language);
+
+        const proc = cp.spawn('python', args, {
+            cwd: __dirname,
+            windowsHide: true,
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+        });
+        job.proc = proc;
+
+        let buffer = '';
+        let stderrText = '';
+
+        proc.stdout.on('data', chunk => {
+            buffer += chunk.toString();
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop();
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith('{')) continue;
+                try {
+                    const msg = JSON.parse(trimmed);
+                    if (msg.type === 'progress') {
+                        job.percent = clampNum(msg.percent, 0, 99, job.percent);
+                        if (msg.message) job.message = msg.message;
+                    } else if (msg.type === 'item' && msg.id) {
+                        job.contexts[msg.id] = {
+                            beforeText: msg.beforeText || '',
+                            insideText: msg.insideText || '',
+                            afterText: msg.afterText || '',
+                            likelySpeech: !!msg.likelySpeech
+                        };
+                    } else if (msg.type === 'error') {
+                        job.error = msg.message || 'Context scan error';
+                    }
+                } catch (_) {}
+            }
+        });
+
+        proc.stderr.on('data', d => {
+            stderrText += d.toString();
+            if (stderrText.length > 4000) stderrText = stderrText.slice(-4000);
+        });
+
+        proc.on('close', code => {
+            job.proc = null;
+            try { fs.unlinkSync(itemsPath); } catch (_) {}
+            if (job.status === 'cancelled') return;
+            if (code === 0 && !job.error) {
+                job.status = 'done';
+                job.percent = 100;
+                job.message = 'সব আইটেমের কথা যাচাই সম্পন্ন!';
+            } else {
+                job.status = 'error';
+                job.error = job.error || stderrText.slice(-400) || 'কনটেক্সট যাচাই ব্যর্থ হয়েছে।';
+            }
+        });
+
+        res.json({ ok: true });
+    });
+
+    app.get('/api/smart-cleaner/context-status', (req, res) => {
+        const sess = getSession(req, res);
+        if (!sess) return;
+        const job = sess.contextJob;
+        if (!job) return res.json({ status: 'idle', percent: 0, contexts: {} });
+        res.json({
+            status: job.status,
+            percent: job.percent,
+            message: job.message,
+            contexts: job.contexts,
+            error: job.error
+        });
+    });
+
+    app.post('/api/smart-cleaner/context-cancel', (req, res) => {
+        const sess = getSession(req, res);
+        if (!sess) return;
+        if (sess.contextJob) {
+            sess.contextJob.status = 'cancelled';
+            if (sess.contextJob.proc) {
+                try { sess.contextJob.proc.kill('SIGKILL'); } catch (_) {}
             }
         }
         res.json({ ok: true });
