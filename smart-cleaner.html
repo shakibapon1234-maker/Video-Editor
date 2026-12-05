@@ -54,10 +54,7 @@
             <video id="previewPlayer" controls preload="metadata"></video>
             <div id="previewPhaseBadge" class="preview-phase" hidden></div>
             <div class="preview-controls-row">
-              <label class="toggle" style="margin:0; border:0; padding:4px 0; flex:1;">
-                <input id="previewContextCheck" type="checkbox" checked>
-                <span>আগে-পরে ১ সেকেন্ড কথা সহ শোনান</span>
-              </label>
+              <span class="preview-exact-note">প্রিভিউতে শুধু যে অংশটি মিউট/কাটা হবে সেটুকুই বাজবে</span>
               <label class="speed-pick">
                 <span>গতি:</span>
                 <select id="previewSpeedSelect">
@@ -67,7 +64,7 @@
                 </select>
               </label>
             </div>
-            <p class="hint" id="previewHint"><b>⏭ কাটার পর</b> চাপলে মাঝের অংশটি লাফ দিয়ে বাদ দিয়ে শোনাবে—তাই সাথে সাথেই বুঝতে পারবেন কাজের কোনো শব্দ (যেমন "ছয়") বাদ পড়ল কি না।</p>
+            <p class="hint" id="previewHint">প্রতিটি শব্দের <b>শুধু কাটার অংশ শুনুন</b> চাপলে একদম ওই অংশের শুরু থেকে শেষ পর্যন্তই বাজবে। নীরব অংশে শোনার মতো কোনো শব্দ নেই।</p>
           </div>
 
           <div class="panel">
