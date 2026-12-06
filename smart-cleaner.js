@@ -14,7 +14,6 @@
         changeFileBtn: $('changeFileBtn'),
         previewPlayer: $('previewPlayer'),
         previewPhaseBadge: $('previewPhaseBadge'),
-        previewContextCheck: $('previewContextCheck'),
         previewSpeedSelect: $('previewSpeedSelect'),
         thresholdSlider: $('thresholdSlider'),
         thresholdVal: $('thresholdVal'),
@@ -80,8 +79,9 @@
     let aiFillers = [];
     let aiTranscript = []; // { id, start, end, duration, text, checked }
     let activeTab = 'all';
-    let previewRange = null; // { mode: 'before'|'after', cutStart, cutEnd, stopAt, jumped }
+    let previewRange = null; // { cutStart, cutEnd, stopAt }
     let previewRowEl = null;
+    let previewFrame = null;
     let exportPoller = null;
     let aiPoller = null;
     let contextPoller = null;
@@ -166,8 +166,7 @@
         clearInterval(contextPoller);
         clearInterval(aiPoller);
         clearInterval(exportPoller);
-        previewRange = null;
-        if (els.previewPhaseBadge) els.previewPhaseBadge.hidden = true;
+        stopSnippetPreview();
         if (els.contextProgressBox) els.contextProgressBox.hidden = true;
         if (els.contextScanBtn) els.contextScanBtn.disabled = false;
         silences = [];
@@ -225,81 +224,55 @@
         }
     }
 
-    // Preview playback auto-stop, After-Cut jump, & live cut/keep indicator
+    // Preview only the exact portion which will be removed.  Checking on every
+    // animation frame keeps a very short word from spilling into surrounding speech.
     if (els.previewSpeedSelect) {
         els.previewSpeedSelect.addEventListener('change', () => {
             els.previewPlayer.playbackRate = Number(els.previewSpeedSelect.value) || 1;
         });
     }
 
-    els.previewPlayer.addEventListener('timeupdate', () => {
+    function stopSnippetPreview() {
+        if (previewFrame !== null) cancelAnimationFrame(previewFrame);
+        previewFrame = null;
+        previewRange = null;
+        if (els.previewPhaseBadge) els.previewPhaseBadge.hidden = true;
+        if (previewRowEl) {
+            previewRowEl.classList.remove('playing');
+            previewRowEl = null;
+        }
+    }
+
+    function watchSnippetEnd() {
         if (!previewRange) return;
         const t = els.previewPlayer.currentTime;
-
-        if (previewRange.mode === 'after' && !previewRange.jumped && t >= previewRange.cutStart - 0.02) {
-            previewRange.jumped = true;
-            els.previewPlayer.currentTime = previewRange.cutEnd;
-            if (els.previewPhaseBadge) {
-                els.previewPhaseBadge.hidden = false;
-                els.previewPhaseBadge.className = 'preview-phase';
-                els.previewPhaseBadge.textContent = '⏭ মাঝের অংশ বাদ দিয়ে পরের কথা বাজছে...';
-            }
-            return;
-        }
-
-        if (t >= previewRange.stopAt) {
+        if (t >= previewRange.stopAt || els.previewPlayer.paused || els.previewPlayer.ended) {
             els.previewPlayer.pause();
-            previewRange = null;
-            if (els.previewPhaseBadge) els.previewPhaseBadge.hidden = true;
-            if (previewRowEl) {
-                previewRowEl.classList.remove('playing');
-                previewRowEl = null;
-            }
+            stopSnippetPreview();
             return;
         }
         if (els.previewPhaseBadge) {
             els.previewPhaseBadge.hidden = false;
-            if (previewRange.mode === 'after') {
-                els.previewPhaseBadge.className = 'preview-phase';
-                els.previewPhaseBadge.textContent = previewRange.jumped
-                    ? '⏭ কাটার পরের অংশ (এটি থাকবে)'
-                    : '👂 কাটার আগের অংশ (এরপর মাঝেরটুকু বাদ পড়বে)...';
-            } else if (t >= previewRange.cutStart && t <= previewRange.cutEnd) {
-                els.previewPhaseBadge.className = 'preview-phase cutting';
-                els.previewPhaseBadge.textContent = `✂️ এখন যেটুকু চলছে এটা বাদ যাবে (${fmtTime(previewRange.cutStart)} → ${fmtTime(previewRange.cutEnd)})`;
-            } else if (t < previewRange.cutStart) {
-                els.previewPhaseBadge.className = 'preview-phase';
-                els.previewPhaseBadge.textContent = '👂 আগের কথা — এটি ভিডিওতে রাখা হবে';
-            } else {
-                els.previewPhaseBadge.className = 'preview-phase';
-                els.previewPhaseBadge.textContent = '👂 পরের কথা — এটি ভিডিওতে রাখা হবে';
-            }
+            els.previewPhaseBadge.className = 'preview-phase cutting';
+            els.previewPhaseBadge.textContent = `✂️ শুধু কাটার অংশ চলছে (${fmtTime(previewRange.cutStart)} → ${fmtTime(previewRange.cutEnd)})`;
         }
-    });
+        previewFrame = requestAnimationFrame(watchSnippetEnd);
+    }
 
-    function playSnippet(start, end, rowEl, mode = 'before') {
-        if (previewRowEl) previewRowEl.classList.remove('playing');
+    function playSnippet(start, end, rowEl) {
+        stopSnippetPreview();
         previewRowEl = rowEl || null;
         if (previewRowEl) previewRowEl.classList.add('playing');
 
         const rate = els.previewSpeedSelect ? (Number(els.previewSpeedSelect.value) || 1) : 1;
         els.previewPlayer.playbackRate = rate;
 
-        if (mode === 'after') {
-            const seekTo = Math.max(0, start - 1.0);
-            const stopAt = Math.min(totalDuration || end + 1.1, end + 1.1);
-            previewRange = { mode: 'after', cutStart: start, cutEnd: end, stopAt, jumped: false };
-            els.previewPlayer.currentTime = seekTo;
-            els.previewPlayer.play().catch(() => {});
-            return;
-        }
-
-        const withContext = !els.previewContextCheck || els.previewContextCheck.checked;
-        const seekTo = withContext ? Math.max(0, start - 1.0) : start;
-        const stopAt = withContext ? Math.min(totalDuration || end + 1.0, end + 1.0) : Math.min(totalDuration || end, end);
-        previewRange = { mode: 'before', cutStart: start, cutEnd: end, stopAt, jumped: false };
-        els.previewPlayer.currentTime = seekTo;
-        els.previewPlayer.play().catch(() => {});
+        const safeEnd = Math.min(totalDuration || end, end);
+        previewRange = { cutStart: start, cutEnd: safeEnd, stopAt: safeEnd };
+        els.previewPlayer.currentTime = start;
+        els.previewPlayer.play().then(() => {
+            previewFrame = requestAnimationFrame(watchSnippetEnd);
+        }).catch(() => stopSnippetPreview());
     }
 
     // Fast FFmpeg scan
@@ -678,17 +651,18 @@
             const playBtn = document.createElement('button');
             playBtn.type = 'button';
             playBtn.className = 'play-btn';
-            playBtn.innerHTML = '<i class="fa-solid fa-play"></i> কাটার আগে';
-            playBtn.addEventListener('click', () => playSnippet(item.start, item.end, row, 'before'));
+            if (item.type === 'silence') {
+                playBtn.classList.add('silent-preview');
+                playBtn.disabled = true;
+                playBtn.title = 'এটি নীরব অংশ—শোনার মতো শব্দ নেই';
+                playBtn.innerHTML = '<i class="fa-solid fa-volume-xmark"></i> নীরব অংশ';
+            } else {
+                playBtn.title = 'শুধু যে অংশটি কাটা হবে সেটুকু শুনুন';
+                playBtn.innerHTML = '<i class="fa-solid fa-play"></i> শুধু কাটার অংশ';
+                playBtn.addEventListener('click', () => playSnippet(item.start, item.end, row));
+            }
 
-            const afterBtn = document.createElement('button');
-            afterBtn.type = 'button';
-            afterBtn.className = 'play-btn after-btn';
-            afterBtn.title = 'মাঝের অংশটুকু বাদ দিয়ে শুনুন কেমন শোনায়';
-            afterBtn.innerHTML = '<i class="fa-solid fa-forward-step"></i> কাটার পর';
-            afterBtn.addEventListener('click', () => playSnippet(item.start, item.end, row, 'after'));
-
-            actions.append(playBtn, afterBtn);
+            actions.append(playBtn);
             row.append(cb, badge, info, actions);
             frag.appendChild(row);
         });
