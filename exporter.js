@@ -756,6 +756,100 @@ document.addEventListener('DOMContentLoaded', () => {
                     };
                 });
 
+            const tickerStartTime = Math.max(0, Number(state.tickerStartTime) || 0);
+            const requestedTickerEndTime = state.tickerEndTime === null || state.tickerEndTime === undefined
+                ? Infinity
+                : Number(state.tickerEndTime);
+            const tickerEndTime = Number.isFinite(requestedTickerEndTime) && requestedTickerEndTime >= tickerStartTime
+                ? requestedTickerEndTime
+                : Infinity;
+            const tickerSegmentDuration = options.separateClip && window.getClipOutputDuration
+                ? window.getClipOutputDuration(options.separateClip)
+                : totalDuration;
+            const tickerLocalStart = tickerStartTime - separateClipTimelineOffset;
+            const tickerLocalEnd = Math.min(
+                tickerSegmentDuration,
+                tickerEndTime === Infinity ? tickerSegmentDuration : tickerEndTime - separateClipTimelineOffset
+            );
+            const newsTickerPayload = state.tickerEnabled && (state.tickerText || state.tickerLabel)
+                && tickerLocalEnd >= 0
+                && tickerLocalStart <= tickerSegmentDuration
+                && tickerLocalEnd >= Math.max(0, tickerLocalStart)
+                ? {
+                    text: String(state.tickerText || ''),
+                    label: String(state.tickerLabel || ''),
+                    position: state.tickerPosition === 'top' ? 'top' : 'bottom',
+                    speed: Math.max(10, Number(state.tickerSpeed) || 90),
+                    fontSize: Math.max(1, Number(state.tickerFontSize) || 24),
+                    textColor: state.tickerTextColor || '#ffffff',
+                    backgroundColor: state.tickerBgColor || '#dc2626',
+                    heightPercent: Number(state.tickerHeightPercent) || 8,
+                    startSec: Math.max(0, tickerLocalStart),
+                    endSec: Math.max(0, tickerLocalEnd)
+                }
+                : null;
+
+            if (newsTickerPayload) {
+                if (document.fonts && document.fonts.ready) {
+                    await document.fonts.ready;
+                }
+
+                const tickerHeight = Math.max(
+                    24,
+                    Math.min(targetH, Math.round(targetH * Math.max(4, Math.min(18, newsTickerPayload.heightPercent)) / 100))
+                );
+                const tickerFontScale = targetW / 1280;
+                const tickerFontSize = Math.max(1, Math.round(newsTickerPayload.fontSize * tickerFontScale));
+                const tickerText = newsTickerPayload.text.replace(/[\r\n]+/g, ' ');
+                const tickerLabel = newsTickerPayload.label.replace(/[\r\n]+/g, ' ');
+                const textCanvas = document.createElement('canvas');
+                const textContext = textCanvas.getContext('2d');
+                if (!textContext) throw new Error('Could not prepare the ticker text for Ultra-Fast export.');
+
+                let scrollCycleWidth = 0;
+                if (tickerText) {
+                    textContext.font = `600 ${tickerFontSize}px "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+                    const textWidth = textContext.measureText(tickerText).width;
+                    const gap = Math.max(60, Math.round(targetW * 0.15));
+                    scrollCycleWidth = Math.max(1, Math.ceil(textWidth + gap));
+                    textCanvas.width = targetW + 2 * scrollCycleWidth;
+                    textCanvas.height = tickerHeight;
+                    textContext.font = `600 ${tickerFontSize}px "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+                    textContext.fillStyle = newsTickerPayload.textColor;
+                    textContext.textAlign = 'left';
+                    textContext.textBaseline = 'middle';
+
+                    const firstTextX = targetW % scrollCycleWidth;
+                    for (let x = firstTextX; x < textCanvas.width; x += scrollCycleWidth) {
+                        textContext.fillText(tickerText, x, tickerHeight / 2);
+                    }
+                    newsTickerPayload.scrollSpriteBase64 = textCanvas.toDataURL('image/png');
+                    newsTickerPayload.scrollCycleWidth = scrollCycleWidth;
+                    newsTickerPayload.scrollSpriteOffset = scrollCycleWidth;
+                }
+
+                if (tickerLabel) {
+                    const labelCanvas = document.createElement('canvas');
+                    const labelContext = labelCanvas.getContext('2d');
+                    if (!labelContext) throw new Error('Could not prepare the ticker label for Ultra-Fast export.');
+                    const labelFontSize = Math.max(1, Math.round(tickerFontSize * 0.95));
+                    labelContext.font = `bold ${labelFontSize}px "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+                    const labelWidth = Math.min(
+                        targetW,
+                        Math.ceil(labelContext.measureText(tickerLabel).width + tickerHeight * 0.7)
+                    );
+                    labelCanvas.width = Math.max(1, labelWidth);
+                    labelCanvas.height = tickerHeight;
+                    labelContext.font = `bold ${labelFontSize}px "Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+                    labelContext.fillStyle = newsTickerPayload.textColor;
+                    labelContext.textAlign = 'left';
+                    labelContext.textBaseline = 'middle';
+                    labelContext.fillText(tickerLabel, tickerHeight * 0.35, tickerHeight / 2);
+                    newsTickerPayload.labelSpriteBase64 = labelCanvas.toDataURL('image/png');
+                    newsTickerPayload.labelWidth = labelWidth;
+                }
+            }
+
             // --- Collect Extra Track Image/Video overlays for Ultra-Fast FFmpeg overlay ---
             const extraTracksPayload = [];
             if (Array.isArray(state.extraTracks)) {
@@ -981,6 +1075,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     duckIntervals,
                     textOverlays: textOverlaysPayload,
                     extraTracks: extraTracksPayload,
+                    newsTicker: newsTickerPayload,
                     totalDuration,
                     filename: defaultFilename,
                     quality: selectedQuality,

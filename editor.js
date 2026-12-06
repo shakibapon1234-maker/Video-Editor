@@ -1104,6 +1104,8 @@ window.VideoEditor = {
     tickerEnabled: false,
     tickerText: '',
     tickerPosition: 'bottom', // 'top' or 'bottom'
+    tickerStartTime: 0,
+    tickerEndTime: null,
     tickerSpeed: 90, // pixels per second, right-to-left
     tickerFontSize: 24,
     tickerTextColor: '#ffffff',
@@ -2520,6 +2522,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const tickerTextInput = document.getElementById('ticker-text-input');
     const tickerLabelInput = document.getElementById('ticker-label-input');
     const tickerPositionSelect = document.getElementById('ticker-position-select');
+    const tickerStartTimeInput = document.getElementById('ticker-start-time');
+    const tickerEndTimeInput = document.getElementById('ticker-end-time');
     const tickerSpeedSlider = document.getElementById('ticker-speed-slider');
     const tickerSpeedVal = document.getElementById('ticker-speed-val');
     const tickerFontSizeSlider = document.getElementById('ticker-font-size-slider');
@@ -2558,6 +2562,56 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerPosition = e.target.value;
             drawFrame();
         });
+    }
+
+    const persistTickerTiming = () => {
+        drawFrame();
+        if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
+    };
+    const keepTickerTimeInputEditable = (input) => {
+        if (!input) return;
+        ['keydown', 'keyup', 'keypress', 'pointerdown', 'mousedown', 'click'].forEach(eventName => {
+            input.addEventListener(eventName, event => event.stopPropagation());
+        });
+    };
+    keepTickerTimeInputEditable(tickerStartTimeInput);
+    keepTickerTimeInputEditable(tickerEndTimeInput);
+
+    const updateTickerStartTime = (normalize) => {
+        if (!tickerStartTimeInput || tickerStartTimeInput.value.trim() === '') return;
+        const value = Number(tickerStartTimeInput.value);
+        if (!Number.isFinite(value)) return;
+        state.tickerStartTime = Math.max(0, value);
+        if (state.tickerEndTime !== null && state.tickerEndTime < state.tickerStartTime) {
+            state.tickerEndTime = state.tickerStartTime;
+            if (tickerEndTimeInput) tickerEndTimeInput.value = state.tickerEndTime;
+        }
+        if (normalize) tickerStartTimeInput.value = state.tickerStartTime;
+        persistTickerTiming();
+    };
+    const updateTickerEndTime = (normalize) => {
+        if (!tickerEndTimeInput) return;
+        const raw = tickerEndTimeInput.value.trim();
+        if (raw === '') {
+            state.tickerEndTime = null;
+            persistTickerTiming();
+            return;
+        }
+        const value = Number(raw);
+        if (!Number.isFinite(value)) return;
+        state.tickerEndTime = Math.max(state.tickerStartTime || 0, value);
+        if (normalize) tickerEndTimeInput.value = state.tickerEndTime;
+        persistTickerTiming();
+    };
+    if (tickerStartTimeInput) {
+        tickerStartTimeInput.addEventListener('input', () => updateTickerStartTime(false));
+        tickerStartTimeInput.addEventListener('change', () => updateTickerStartTime(true));
+        tickerStartTimeInput.addEventListener('blur', () => updateTickerStartTime(true));
+    }
+    if (tickerEndTimeInput) {
+        tickerEndTimeInput.addEventListener('input', () => updateTickerEndTime(false));
+        tickerEndTimeInput.addEventListener('change', () => updateTickerEndTime(true));
+        tickerEndTimeInput.addEventListener('blur', () => updateTickerEndTime(true));
     }
 
     if (tickerSpeedSlider) {
@@ -3803,11 +3857,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     window.getClipSlot = getClipSlot;
 
-    function getEditorTimelineClock() {
+    function getEditorTimelineClock(sourceTime = state.currentTime) {
         const clips = state.clips || [];
         if (!clips.length) {
             const total = Math.max(0, state.duration || 0);
-            return { current: Math.max(0, Math.min(total, state.currentTime || 0)), total };
+            return { current: Math.max(0, Math.min(total, sourceTime || 0)), total };
         }
 
         const getClipDuration = (clip) => window.getClipOutputDuration
@@ -3821,8 +3875,8 @@ document.addEventListener('DOMContentLoaded', () => {
         for (let i = 0; i < activeIndex; i++) current += getClipDuration(clips[i]);
         const active = clips[activeIndex];
         const activeElapsed = window.getClipOutputElapsedForSourceTime
-            ? window.getClipOutputElapsedForSourceTime(active, state.currentTime || 0)
-            : Math.max(0, (state.currentTime - (active.start || 0))) / Math.max(0.5, Math.min(2, Number(active.speed) || 1));
+            ? window.getClipOutputElapsedForSourceTime(active, sourceTime || 0)
+            : Math.max(0, (sourceTime - (active.start || 0))) / Math.max(0.5, Math.min(2, Number(active.speed) || 1));
         current += activeElapsed;
         return { current: Math.max(0, Math.min(total, current)), total };
     }
@@ -3838,11 +3892,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     window.getActiveClipElapsed = getActiveClipElapsed;
 
-    function getTimelineCurrentTime() {
+    function getTimelineCurrentTime(sourceTime = state.currentTime) {
         if (state.isExportingVideo && state.exportTickerTime !== undefined) {
             return state.exportTickerTime;
         }
-        const clock = getEditorTimelineClock();
+        const clock = getEditorTimelineClock(sourceTime);
         return clock.current;
     }
     window.getTimelineCurrentTime = getTimelineCurrentTime;
@@ -11130,7 +11184,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // --- Step B2: Draw News Ticker (right-to-left scrolling headline strip) ---
         // (Rendered after B-roll so ticker always appears on top of fullscreen images)
-        if (state.tickerEnabled && (state.tickerText || state.tickerLabel)) {
+        const tickerStartTime = Math.max(0, Number(state.tickerStartTime) || 0);
+        const requestedTickerEndTime = state.tickerEndTime;
+        const tickerEndTime = requestedTickerEndTime !== null
+            && Number.isFinite(Number(requestedTickerEndTime))
+            && Number(requestedTickerEndTime) >= tickerStartTime
+            ? Number(requestedTickerEndTime) : Infinity;
+        const tickerPlaybackSourceTime = state.isPlaying && state.video && !isImageClip
+            ? state.video.currentTime
+            : state.currentTime;
+        const tickerTimelineTime = getTimelineCurrentTime(tickerPlaybackSourceTime);
+        if (state.tickerEnabled && (state.tickerText || state.tickerLabel)
+            && tickerTimelineTime >= tickerStartTime && tickerTimelineTime <= tickerEndTime) {
             const tickerH = Math.max(24, canvasH * (state.tickerHeightPercent / 100));
             const tickerY = state.tickerPosition === 'top' ? 0 : canvasH - tickerH;
 
@@ -11172,7 +11237,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // video.currentTime. Seeking can briefly report the previous frame
                 // while a B-roll overlay is being drawn, which would repeat the
                 // ticker position even though output frames continue advancing.
-                const elapsed = state.exportTickerTime ?? state.currentTime ?? 0;
+                const elapsed = Math.max(0, tickerTimelineTime - tickerStartTime);
                 const offset = (elapsed * speed) % cycleW;
                 let x = canvasW - offset;
                 while (x + textW > labelW) {
@@ -25233,6 +25298,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (tickerTextInput) tickerTextInput.value = state.tickerText;
         if (tickerLabelInput) tickerLabelInput.value = state.tickerLabel;
         if (tickerPositionSelect) tickerPositionSelect.value = state.tickerPosition;
+        if (tickerStartTimeInput) tickerStartTimeInput.value = Number(state.tickerStartTime) || 0;
+        if (tickerEndTimeInput) tickerEndTimeInput.value = state.tickerEndTime ?? '';
         if (tickerSpeedSlider) {
             tickerSpeedSlider.value = state.tickerSpeed;
             if (tickerSpeedVal) tickerSpeedVal.innerText = state.tickerSpeed + ' px/s';
@@ -25531,6 +25598,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     tickerText: state.tickerText,
                     tickerLabel: state.tickerLabel,
                     tickerPosition: state.tickerPosition,
+                    tickerStartTime: state.tickerStartTime,
+                    tickerEndTime: state.tickerEndTime,
                     tickerSpeed: state.tickerSpeed,
                     tickerFontSize: state.tickerFontSize,
                     tickerTextColor: state.tickerTextColor,
@@ -26430,6 +26499,8 @@ document.addEventListener('DOMContentLoaded', () => {
         state.tickerText = '';
         state.tickerLabel = '';
         state.tickerPosition = 'bottom';
+        state.tickerStartTime = 0;
+        state.tickerEndTime = null;
         state.tickerSpeed = 90;
         state.tickerFontSize = 24;
         state.tickerTextColor = '#ffffff';
@@ -26881,6 +26952,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     tickerText: state.tickerText,
                     tickerLabel: state.tickerLabel,
                     tickerPosition: state.tickerPosition,
+                    tickerStartTime: state.tickerStartTime,
+                    tickerEndTime: state.tickerEndTime,
                     tickerSpeed: state.tickerSpeed,
                     tickerFontSize: state.tickerFontSize,
                     tickerTextColor: state.tickerTextColor,

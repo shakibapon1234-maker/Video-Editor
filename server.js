@@ -1306,6 +1306,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
             blurRegions,
             duckIntervals,
             textOverlays,
+            newsTicker,
             extraTracks: extraTracksReq,
             filename: reqFilename,
             totalDuration,
@@ -1697,6 +1698,31 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                 // Only simple/solid-color text with no animation/box/curve
                 // ══════════════════════════════════════════════════════════════════
                 const textOverlayList = Array.isArray(textOverlays) ? textOverlays : [];
+                const textFontDirectories = [
+                    path.join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'Fonts'),
+                    path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'Windows', 'Fonts'),
+                    '/usr/share/fonts/truetype/noto',
+                    '/usr/share/fonts/truetype/lohit-bengali',
+                    '/Library/Fonts'
+                ];
+                const resolveTextFont = (names) => {
+                    for (const directory of textFontDirectories) {
+                        for (const name of names) {
+                            const candidate = path.join(directory, name);
+                            if (fs.existsSync(candidate)) return candidate;
+                        }
+                    }
+                    return null;
+                };
+                const bengaliRegularFont = resolveTextFont([
+                    'Nirmala.ttf',
+                    'NotoSansBengali-Regular.ttf',
+                    'Lohit-Bengali.ttf'
+                ]);
+                const bengaliBoldFont = resolveTextFont([
+                    'NirmalaB.ttf',
+                    'NotoSansBengali-Bold.ttf'
+                ]) || bengaliRegularFont;
                 for (let toi = 0; toi < textOverlayList.length; toi++) {
                     const to = textOverlayList[toi];
                     if (!to || !to.text) continue;
@@ -1723,13 +1749,155 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
 
                     const isBold = !!to.isBold ? 1 : 0;
                     const isItalic = !!to.isItalic ? 1 : 0;
+                    const hasBengaliText = /[\u0980-\u09FF]/.test(String(to.text));
+                    const bengaliFont = hasBengaliText
+                        ? (isBold ? bengaliBoldFont : bengaliRegularFont)
+                        : null;
+                    const fontFileOption = bengaliFont
+                        ? `:fontfile='${bengaliFont.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'`
+                        : '';
+                    const textShapingOption = hasBengaliText ? ':text_shaping=1' : '';
 
                     // FFmpeg drawtext: x/y relative to output canvas (anchor=center via x-tw/2, y-th/2)
-                    const drawtextFilter = `drawtext=text='${toText}':fontsize=${toFontSize}:fontcolor=${toColor}:x=(w*${(parseFloat(to.x)||0.5).toFixed(4)}-tw/2):y=(h*${(parseFloat(to.y)||0.5).toFixed(4)}-th/2):enable='between(t,${toStartSec.toFixed(3)},${toEndSec.toFixed(3)})'`;
+                    const drawtextFilter = `drawtext=text='${toText}'${fontFileOption}:fontsize=${toFontSize}:fontcolor=${toColor}:x=(w*${(parseFloat(to.x)||0.5).toFixed(4)}-tw/2):y=(h*${(parseFloat(to.y)||0.5).toFixed(4)}-th/2)${textShapingOption}:enable='between(t,${toStartSec.toFixed(3)},${toEndSec.toFixed(3)})'`;
 
                     const nextTLabel = `[txt_${toi}]`;
                     filterParts.push(`${finalVideoLabel}${drawtextFilter}${nextTLabel}`);
                     finalVideoLabel = nextTLabel;
+                }
+
+                const tickerSpriteInputPaths = [];
+                if (newsTicker && (newsTicker.text || newsTicker.label)) {
+                    const tickerStartSec = Math.max(0, Number(newsTicker.startSec) || 0);
+                    const requestedTickerEndSec = Number(newsTicker.endSec);
+                    const tickerEndSec = Number.isFinite(requestedTickerEndSec)
+                        ? Math.max(tickerStartSec, requestedTickerEndSec)
+                        : Math.max(tickerStartSec, parseFloat(totalDuration) || tickerStartSec);
+                    const tickerHeightPercent = Math.max(4, Math.min(18, Number(newsTicker.heightPercent) || 8));
+                    const tickerHeight = Math.max(24, Math.min(targetH, Math.round(targetH * tickerHeightPercent / 100)));
+                    const tickerY = newsTicker.position === 'top' ? 0 : targetH - tickerHeight;
+                    const tickerFontScale = targetW / 1280;
+                    const tickerFontSize = Math.max(1, Math.round((Number(newsTicker.fontSize) || 24) * tickerFontScale));
+                    const tickerLabelFontSize = Math.max(1, Math.round(tickerFontSize * 0.95));
+                    const tickerSpeed = Math.max(10, Math.min(1000, Number(newsTicker.speed) || 90));
+                    const tickerGap = Math.max(60, Math.round(targetW * 0.15));
+                    const sanitizeTickerColor = (value, fallback) => /^#[0-9a-f]{6}$/i.test(String(value || ''))
+                        ? `0x${String(value).slice(1).toUpperCase()}`
+                        : fallback;
+                    const tickerTextColor = sanitizeTickerColor(newsTicker.textColor, '0xFFFFFF');
+                    const tickerBackgroundColor = sanitizeTickerColor(newsTicker.backgroundColor, '0xDC2626');
+                    const tickerText = String(newsTicker.text || '').replace(/[\r\n]+/g, ' ');
+                    const tickerLabel = String(newsTicker.label || '').replace(/[\r\n]+/g, ' ');
+                    const tickerTextPath = path.join(tempDir, 'news-ticker-text.txt');
+                    const tickerLabelPath = path.join(tempDir, 'news-ticker-label.txt');
+                    fs.writeFileSync(tickerTextPath, tickerText, 'utf8');
+                    fs.writeFileSync(tickerLabelPath, tickerLabel, 'utf8');
+
+                    const escapeFfmpegPath = (filePath) => filePath
+                        .replace(/\\/g, '/')
+                        .replace(/:/g, '\\:')
+                        .replace(/'/g, "\\'");
+                    const regularTickerFont = bengaliRegularFont;
+                    const boldTickerFont = bengaliBoldFont;
+                    const tickerFontOption = regularTickerFont
+                        ? `fontfile='${escapeFfmpegPath(regularTickerFont)}'`
+                        : `font='Arial'`;
+                    const tickerBoldFontOption = boldTickerFont
+                        ? `fontfile='${escapeFfmpegPath(boldTickerFont)}'`
+                        : `font='Arial'`;
+                    const tickerEnable = `between(t,${tickerStartSec.toFixed(3)},${tickerEndSec.toFixed(3)})`;
+
+                    const nextTickerBackgroundLabel = '[ticker_bg]';
+                    filterParts.push(
+                        `${finalVideoLabel}drawbox=x=0:y=${tickerY}:w=${targetW}:h=${tickerHeight}:color=${tickerBackgroundColor}:t=fill:enable='${tickerEnable}'${nextTickerBackgroundLabel}`
+                    );
+                    finalVideoLabel = nextTickerBackgroundLabel;
+
+                    const hasTickerSprites = (!tickerText || (
+                        typeof newsTicker.scrollSpriteBase64 === 'string'
+                        && Number.isFinite(Number(newsTicker.scrollCycleWidth))
+                        && Number(newsTicker.scrollCycleWidth) > 0
+                    )) && (!tickerLabel || (
+                        typeof newsTicker.labelSpriteBase64 === 'string'
+                        && Number.isFinite(Number(newsTicker.labelWidth))
+                        && Number(newsTicker.labelWidth) > 0
+                    ));
+                    if (hasTickerSprites) {
+                        const writeTickerSprite = (dataUrl, filename) => {
+                            const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+                            if (!match) throw new Error('Invalid ticker sprite image in Ultra-Fast export request.');
+                            const imageBuffer = Buffer.from(match[1], 'base64');
+                            if (!imageBuffer.length) throw new Error('Ticker sprite image is empty.');
+                            const spritePath = path.join(tempDir, filename);
+                            fs.writeFileSync(spritePath, imageBuffer);
+                            tickerSpriteInputPaths.push(spritePath);
+                            return inputPaths.length + (hasExtraAudioFile ? 1 : 0)
+                                + extraTrackInputPaths.length + tickerSpriteInputPaths.length - 1;
+                        };
+
+                        if (tickerText) {
+                            const scrollCycleWidth = Math.max(1, Math.round(Number(newsTicker.scrollCycleWidth) || 0));
+                            const scrollInputIndex = writeTickerSprite(newsTicker.scrollSpriteBase64, 'news-ticker-scroll.png');
+                            const scrollSourceLabel = '[ticker_scroll_source]';
+                            filterParts.push(
+                                `[${scrollInputIndex}:v]loop=loop=-1:size=1:start=0,setpts=N/(30*TB),format=rgba${scrollSourceLabel}`
+                            );
+                            const nextTickerTextLabel = '[ticker_scroll]';
+                            const scrollSpriteOffset = Math.max(0, Math.round(Number(newsTicker.scrollSpriteOffset) || 0));
+                            filterParts.push(
+                                `${finalVideoLabel}${scrollSourceLabel}overlay=x=-(${scrollSpriteOffset}+mod((t-${tickerStartSec.toFixed(3)})*${tickerSpeed}\\,${scrollCycleWidth})):y=${tickerY}:enable='${tickerEnable}'${nextTickerTextLabel}`
+                            );
+                            finalVideoLabel = nextTickerTextLabel;
+                        }
+
+                        if (tickerLabel) {
+                            const labelWidth = Math.max(1, Math.min(targetW, Math.round(Number(newsTicker.labelWidth) || 1)));
+                            const nextTickerLabelCover = '[ticker_label_cover]';
+                            filterParts.push(
+                                `${finalVideoLabel}drawbox=x=0:y=${tickerY}:w=${labelWidth}:h=${tickerHeight}:color=${tickerBackgroundColor}:t=fill:enable='${tickerEnable}'${nextTickerLabelCover}`
+                            );
+                            const nextTickerLabelBackground = '[ticker_label_bg]';
+                            filterParts.push(
+                                `${nextTickerLabelCover}drawbox=x=0:y=${tickerY}:w=${labelWidth}:h=${tickerHeight}:color=black@0.35:t=fill:enable='${tickerEnable}'${nextTickerLabelBackground}`
+                            );
+                            const labelInputIndex = writeTickerSprite(newsTicker.labelSpriteBase64, 'news-ticker-label.png');
+                            const labelSourceLabel = '[ticker_label_source]';
+                            filterParts.push(
+                                `[${labelInputIndex}:v]loop=loop=-1:size=1:start=0,setpts=N/(30*TB),format=rgba${labelSourceLabel}`
+                            );
+                            const nextTickerLabel = '[ticker_label]';
+                            filterParts.push(
+                                `${nextTickerLabelBackground}${labelSourceLabel}overlay=x=0:y=${tickerY}:enable='${tickerEnable}'${nextTickerLabel}`
+                            );
+                            finalVideoLabel = nextTickerLabel;
+                        }
+                    } else if (tickerText) {
+                        const copyCount = Math.min(12, Math.ceil(targetW / tickerGap) + 2);
+                        for (let copyIndex = 0; copyIndex < copyCount; copyIndex++) {
+                            const nextTickerTextLabel = `[ticker_text_${copyIndex}]`;
+                            const tickerTextFilter = `drawtext=textfile='${escapeFfmpegPath(tickerTextPath)}':${tickerFontOption}:fontsize=${tickerFontSize}:fontcolor=${tickerTextColor}:x=w-mod((t-${tickerStartSec.toFixed(3)})*${tickerSpeed}\\,tw+${tickerGap})-${copyIndex}*(tw+${tickerGap}):y=${tickerY}+(${tickerHeight}-th)/2:enable='${tickerEnable}'`;
+                            filterParts.push(`${finalVideoLabel}${tickerTextFilter}${nextTickerTextLabel}`);
+                            finalVideoLabel = nextTickerTextLabel;
+                        }
+                    }
+
+                    if (tickerLabel && !hasTickerSprites) {
+                        const labelWidth = Math.min(
+                            targetW,
+                            Math.max(
+                                tickerHeight,
+                                Math.round(Array.from(tickerLabel).length * tickerLabelFontSize * 0.6 + tickerHeight * 0.7)
+                            )
+                        );
+                        const nextTickerLabelBackground = '[ticker_label_bg]';
+                        filterParts.push(
+                            `${finalVideoLabel}drawbox=x=0:y=${tickerY}:w=${labelWidth}:h=${tickerHeight}:color=black@0.35:t=fill:enable='${tickerEnable}'${nextTickerLabelBackground}`
+                        );
+                        const nextTickerLabel = '[ticker_label]';
+                        const tickerLabelFilter = `drawtext=textfile='${escapeFfmpegPath(tickerLabelPath)}':${tickerBoldFontOption}:fontsize=${tickerLabelFontSize}:fontcolor=${tickerTextColor}:x=${Math.round(tickerHeight * 0.35)}:y=${tickerY}+(${tickerHeight}-th)/2:enable='${tickerEnable}'`;
+                        filterParts.push(`${nextTickerLabelBackground}${tickerLabelFilter}${nextTickerLabel}`);
+                        finalVideoLabel = nextTickerLabel;
+                    }
                 }
 
                 let currentALabel = null;
@@ -1787,6 +1955,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                         cmd.input(et.path);
                     }
                 });
+                tickerSpriteInputPaths.forEach(spritePath => cmd.input(spritePath));
 
                 const estDuration = Math.max(0.1, parseFloat(totalDuration) || 0);
 
