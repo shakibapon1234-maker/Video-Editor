@@ -4108,6 +4108,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeRowLiveTime && activeClip) {
             activeRowLiveTime.innerText = `বর্তমান: ${formatTime(activeClipElapsed)} (${activeClipElapsed.toFixed(1)}s)`;
         }
+
+        if (activeClip && activeIndex >= 0) {
+            const clipTimelineList = document.getElementById('clip-timeline-list');
+            const activeRow = clipTimelineList && clipTimelineList.children[activeIndex];
+            const localSeek = activeRow && activeRow.querySelector('.clip-local-seek input[type="range"]');
+            const localTimeInput = activeRow && activeRow.querySelector('.clip-local-seek input[type="number"]');
+            if (localSeek) localSeek.value = String(activeClipElapsed);
+            if (localTimeInput && document.activeElement !== localTimeInput) {
+                localTimeInput.value = activeClipElapsed.toFixed(1);
+            }
+        }
     }
 
     let pendingTimelineSeek = null;

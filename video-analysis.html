@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Video Analysis — Studio Flow</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="video-analysis.css">
+</head>
+<body>
+  <main class="tool-shell">
+    <header class="topbar">
+      <a href="index.html" class="back"><i class="fa-solid fa-arrow-left"></i> Video Editor</a>
+      <div>
+        <h1><i class="fa-solid fa-film"></i> Video Analysis</h1>
+        <p>ভিডিওর টাইমস্ট্যাম্পসহ screenshot এবং মূল ভাষার transcript — আলাদা, স্বাধীন utility</p>
+      </div>
+    </header>
+
+    <section id="serverNotice" class="notice warning" hidden>
+      <i class="fa-solid fa-circle-exclamation"></i>
+      <div>
+        <strong>ভিডিও এডিটর সার্ভার থেকে খুলুন</strong>
+        <span>এই utility চালাতে Video Editor চালু করে <code>http://localhost:4000/video-analysis.html</code> খুলুন।</span>
+      </div>
+      <button id="openServerBtn" type="button" class="button secondary">সার্ভার খুলুন</button>
+    </section>
+
+    <section class="notice info">
+      <i class="fa-solid fa-wand-magic-sparkles"></i>
+      <div>
+        <strong>কী পাবেন</strong>
+        <span>নির্বাচিত বিরতিতে ভিডিওর screenshot, প্রতিটি ছবির সময়সীমার সঙ্গে মিলিয়ে বক্তব্য, পূর্ণ transcript ও subtitle। ফলাফল ZIP করে ডাউনলোড করা যাবে।</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <label id="dropzone" class="dropzone" for="videoFile">
+        <i class="fa-solid fa-cloud-arrow-up"></i>
+        <strong>ভিডিও এখানে ছাড়ুন অথবা নির্বাচন করতে ক্লিক করুন</strong>
+        <span>MP4, MOV, MKV, WEBM, AVI, FLV · সর্বোচ্চ ২ GB</span>
+      </label>
+      <input id="videoFile" type="file" accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.avi,.flv,.mpeg,.mpg" hidden>
+
+      <div id="selectedFile" class="selected-file" hidden>
+        <div class="file-details">
+          <i class="fa-solid fa-file-video"></i>
+          <div><strong id="fileName"></strong><small id="fileSize"></small></div>
+        </div>
+        <button id="clearFile" type="button" class="button secondary">অন্য ভিডিও নিন</button>
+      </div>
+
+      <div class="settings">
+        <label for="intervalSeconds">কত সেকেন্ড পরপর screenshot</label>
+        <div class="interval-control">
+          <input id="intervalSeconds" type="number" min="5" max="3600" step="5" value="30">
+          <span>সেকেন্ড</span>
+        </div>
+        <small>ডিফল্ট ৩০ সেকেন্ড। একবারে সর্বোচ্চ ৫০০টি screenshot তৈরি হবে।</small>
+      </div>
+
+      <div class="settings">
+        <label for="transcriptionEngine">বক্তব্য শনাক্তকরণ ইঞ্জিন</label>
+        <select id="transcriptionEngine" class="engine-select">
+          <option value="whisper" selected>Offline Whisper — ভিডিওর অডিও এই কম্পিউটারেই থাকবে</option>
+          <option value="google">Google Speech — দ্রুত; অডিও Google-এ পাঠানো হবে</option>
+        </select>
+        <small>Offline Whisper বাংলা ও English শনাক্ত করতে পারে; প্রথমবার মডেল ডাউনলোড হতে পারে। Google Speech বেছে নিলে অডিও Google-এ পাঠানো হবে।</small>
+      </div>
+
+      <div class="settings">
+        <label for="transcriptionLanguage">ভিডিওর কথার ভাষা</label>
+        <select id="transcriptionLanguage" class="engine-select">
+          <option value="bn" selected>বাংলা</option>
+          <option value="en">English</option>
+          <option value="auto">স্বয়ংক্রিয়ভাবে শনাক্ত করুন (Offline Whisper)</option>
+        </select>
+        <small>Transcript কথার মূল ভাষাতেই তৈরি হবে, অনুবাদ হবে না। Google Speech-এর জন্য বাংলা বা English নির্দিষ্ট করে বেছে নিন।</small>
+      </div>
+
+      <button id="analyzeButton" type="button" class="button primary" disabled>
+        <i class="fa-solid fa-magnifying-glass-chart"></i> ভিডিও বিশ্লেষণ করুন
+      </button>
+
+      <section id="progressPanel" class="progress-panel" hidden aria-live="polite">
+        <div class="progress-title"><span id="progressMessage">প্রস্তুত হচ্ছে…</span><strong id="uploadPercent"></strong></div>
+        <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+        <p id="progressDetail">বড় ভিডিও আপলোড ও transcription-এ সময় লাগতে পারে।</p>
+      </section>
+      <p id="errorMessage" class="error-message" hidden></p>
+    </section>
+
+    <section id="results" class="results" hidden>
+      <div class="results-heading">
+        <div>
+          <h2><i class="fa-solid fa-circle-check"></i> বিশ্লেষণ সম্পন্ন</h2>
+          <p id="resultSummary"></p>
+        </div>
+        <a id="downloadPackage" class="button primary" href="#" download>
+          <i class="fa-solid fa-file-zipper"></i> সব ফলাফল ZIP ডাউনলোড
+        </a>
+      </div>
+      <div id="resultWarning" class="notice warning" hidden>
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div><span id="warningText"></span></div>
+      </div>
+
+      <section class="panel transcript-panel">
+        <div class="section-heading">
+          <div>
+            <h3><i class="fa-solid fa-file-lines"></i> পূর্ণ transcript</h3>
+            <p>কথার মূল ভাষায় পূর্ণ বক্তব্য; সময়সহ subtitle ফাইল ZIP-এর মধ্যে আছে।</p>
+          </div>
+          <div class="transcript-actions">
+            <button id="downloadTranscript" type="button" class="button secondary" disabled>
+              <i class="fa-solid fa-download"></i> TXT ডাউনলোড
+            </button>
+            <button id="downloadSubtitles" type="button" class="button secondary" disabled>
+              <i class="fa-solid fa-closed-captioning"></i> SRT ডাউনলোড
+            </button>
+          </div>
+        </div>
+        <textarea id="transcriptText" readonly placeholder="কোনো বক্তব্য শনাক্ত হয়নি।"></textarea>
+      </section>
+
+      <div class="gallery-heading">
+        <div>
+          <h3><i class="fa-solid fa-images"></i> Screenshot ও সংশ্লিষ্ট বক্তব্য</h3>
+          <p>প্রতিটি কার্ডে screenshot-এর সময় থেকে পরের interval-এর transcript দেখানো হয়েছে।</p>
+        </div>
+        <span id="frameCount" class="count-badge"></span>
+      </div>
+      <div id="screenshotGrid" class="screenshot-grid"></div>
+    </section>
+  </main>
+  <script src="video-analysis.js"></script>
+</body>
+</html>

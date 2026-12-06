@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Standalone Bengali Audio to Text Converter (বাংলা অডিও থেকে টেক্সট রূপান্তরকারী স্বাধীন টুল)
+Standalone Audio to Text Converter (অডিও থেকে টেক্সট রূপান্তরকারী স্বাধীন টুল)
 
 Supports all standard and video-like audio containers:
   - MP3 (.mp3)
@@ -15,7 +15,7 @@ Supports all standard and video-like audio containers:
   - WMA (.wma), AMR (.amr), 3GP (.3gp)
 
 Engines:
-  1. Google Speech Recognition (bn-BD): Super fast (15-30 seconds), free, no API key needed.
+  1. Google Speech Recognition: Super fast (15-30 seconds), free, no API key needed.
   2. Offline OpenAI Whisper AI: 100% offline fallback when there is no internet.
 """
 
@@ -120,7 +120,7 @@ def pick_file_with_gui():
         root.withdraw()
         root.attributes('-topmost', True)
         file_path = filedialog.askopenfilename(
-            title="বাংলা টেক্সট করার জন্য অডিও ফাইল সিলেক্ট করুন",
+            title="টেক্সট করার জন্য অডিও ফাইল সিলেক্ট করুন",
             filetypes=[
                 (
                     "সব অডিও ফাইল (*.mp3, *.m4a, *.mp4, *.aac, *.wav, *.ogg, *.opus, *.flac, *.webm)",
@@ -140,9 +140,12 @@ def pick_file_with_gui():
     except Exception:
         return ""
 
-def convert_with_google(file_path):
-    """Fast Google Speech Recognition (bn-BD)"""
-    safe_print("\n[+] মোড: ⚡ Google Speech Recognition (বাংলা bn-BD)")
+def convert_with_google(file_path, language='bn'):
+    """Fast Google Speech Recognition for Bengali or English."""
+    language_code = {'bn': 'bn-BD', 'en': 'en-US'}.get(language)
+    if not language_code:
+        raise ValueError("Google Speech-এর জন্য বাংলা বা English ভাষা বেছে নিন।")
+    safe_print(f"\n[+] মোড: ⚡ Google Speech Recognition ({language_code})")
     safe_print("[*] অডিও প্রস্তুত করা হচ্ছে...")
 
     temp_dir = tempfile.mkdtemp(prefix="audio_to_text_")
@@ -173,7 +176,7 @@ def convert_with_google(file_path):
 
         duration_sec = len(sound) / 1000.0
         safe_print(f"[*] মোট অডিও দৈর্ঘ্য: {duration_sec:.1f} সেকেন্ড ({total_chunks} টি সেগমেন্ট)")
-        safe_print("[*] বাংলা ভয়েস থেকে টেক্সটে রূপান্তর চলছে...\n")
+        safe_print("[*] ভয়েস থেকে টেক্সটে রূপান্তর চলছে...\n")
 
         full_text = []
         srt_entries = []
@@ -188,7 +191,7 @@ def convert_with_google(file_path):
             with sr.AudioFile(chunk_file) as source:
                 audio_data = r.record(source)
                 try:
-                    text = r.recognize_google(audio_data, language="bn-BD")
+                    text = r.recognize_google(audio_data, language=language_code)
                     if text.strip():
                         clean_text = text.strip()
                         full_text.append(clean_text)
@@ -216,7 +219,7 @@ def convert_with_google(file_path):
         except Exception:
             pass
 
-def convert_with_whisper(file_path, model_name='small'):
+def convert_with_whisper(file_path, model_name='small', language='bn'):
     """Offline OpenAI Whisper Recognition"""
     safe_print(f"\n[+] মোড: 🔒 Offline Whisper AI (মডেল: {model_name})")
     safe_print("[*] Whisper AI মডেল লোড করা হচ্ছে... (CPU-তে কিছুটা সময় লাগতে পারে)")
@@ -228,7 +231,7 @@ def convert_with_whisper(file_path, model_name='small'):
 
     result = model.transcribe(
         file_path,
-        language='bn',
+        language=None if language == 'auto' else language,
         task='transcribe',
         condition_on_previous_text=False,
         temperature=0.0,
@@ -236,6 +239,11 @@ def convert_with_whisper(file_path, model_name='small'):
         no_speech_threshold=0.6,
         verbose=False,
     )
+
+    detected_language = result.get('language')
+    if language == 'auto' and detected_language:
+        language_label = {'bn': 'বাংলা', 'en': 'English'}.get(detected_language, detected_language)
+        safe_print(f"[*] শনাক্ত ভাষা: {language_label}")
 
     final_transcript = result.get('text', '').strip()
     segments = result.get('segments', [])
@@ -248,7 +256,7 @@ def convert_with_whisper(file_path, model_name='small'):
 
     return final_transcript, srt_entries
 
-def convert_audio_to_text(file_path, engine='auto', model_name='small', no_ui=False):
+def convert_audio_to_text(file_path, engine='auto', model_name='small', no_ui=False, language='bn'):
     file_path = os.path.abspath(file_path.strip('"\' '))
     if not os.path.exists(file_path):
         safe_print(f"\n[ERROR] ফাইলটি খুঁজে পাওয়া যায়নি:\n   {file_path}")
@@ -275,28 +283,37 @@ def convert_audio_to_text(file_path, engine='auto', model_name='small', no_ui=Fa
     safe_print(f"[FILE] {file_path}")
     safe_print(f"[FORMAT] {format_info}")
 
+    if language not in {'auto', 'bn', 'en'}:
+        safe_print("\n[ERROR] ভাষা নির্বাচনটি বৈধ নয়। auto, bn অথবা en দিন।")
+        return False
+    if engine == 'google' and language == 'auto':
+        safe_print("\n[ERROR] Google Speech-এর জন্য bn অথবা en ভাষা বেছে নিন।")
+        return False
+
     final_text = ""
     srt_entries = []
 
     # Engine selection
     use_google = (engine == 'google')
     if engine == 'auto':
-        has_net = check_internet()
-        if has_net:
-            use_google = True
+        if language == 'auto':
+            safe_print("[*] ভাষা স্বয়ংক্রিয় শনাক্ত করতে Offline Whisper ব্যবহার করা হবে...")
         else:
-            safe_print("[!] ইন্টারনেট সংযোগ পাওয়া যায়নি। অফলাইন Whisper AI ব্যবহার করা হচ্ছে...")
-            use_google = False
+            has_net = check_internet()
+            if has_net:
+                use_google = True
+            else:
+                safe_print("[!] ইন্টারনেট সংযোগ পাওয়া যায়নি। অফলাইন Whisper AI ব্যবহার করা হচ্ছে...")
 
     if use_google:
         try:
-            final_text, srt_entries = convert_with_google(file_path)
+            final_text, srt_entries = convert_with_google(file_path, language=language)
         except Exception as e:
             safe_print(f"\n[⚠️ Google Engine Error]: {e}")
             safe_print("[*] অফলাইন Whisper মডেলে রূপান্তর করার চেষ্টা করা হচ্ছে...")
-            final_text, srt_entries = convert_with_whisper(file_path, model_name=model_name)
+            final_text, srt_entries = convert_with_whisper(file_path, model_name=model_name, language=language)
     else:
-        final_text, srt_entries = convert_with_whisper(file_path, model_name=model_name)
+        final_text, srt_entries = convert_with_whisper(file_path, model_name=model_name, language=language)
 
     if not final_text:
         safe_print("\n[!] কোনো কথা বা টেক্সট শনাক্ত করা যায়নি। অডিও স্পষ্ট ও কথা আছে কিনা চেক করুন।")
@@ -316,7 +333,7 @@ def convert_audio_to_text(file_path, engine='auto', model_name='small', no_ui=Fa
             f.write(f"{idx}\n{format_timestamp(s_time)} --> {format_timestamp(e_time)}\n{text}\n\n")
 
     safe_print("\n========================================================")
-    safe_print("[OK] সফল হয়েছে! অডিও থেকে বাংলা টেক্সট রূপান্তর সম্পন্ন!")
+    safe_print("[OK] সফল হয়েছে! অডিও থেকে টেক্সট রূপান্তর সম্পন্ন!")
     safe_print("========================================================")
     safe_print(f"[TXT ফাইল] {txt_path}")
     safe_print(f"[SRT ফাইল] {srt_path}\n")
@@ -340,12 +357,14 @@ def convert_audio_to_text(file_path, engine='auto', model_name='small', no_ui=Fa
     return True
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="Convert Audio to Bengali Text (Supports MP3, M4A, MP4, AAC, WAV, etc.)")
+    parser = argparse.ArgumentParser(description="Convert speech to text (Supports MP3, M4A, MP4, AAC, WAV, etc.)")
     parser.add_argument("file", nargs="?", help="Path to audio file (MP3, M4A, MP4, AAC, WAV, etc.)")
     parser.add_argument("--engine", choices=['auto', 'google', 'whisper'], default='auto',
-                        help="Speech engine: auto (default), google (fast bn-BD), whisper (offline)")
+                        help="Speech engine: auto (default), google (online), whisper (offline)")
     parser.add_argument("--model", default="small",
                         help="Whisper model (if offline): tiny/base/small/medium")
+    parser.add_argument("--language", choices=['auto', 'bn', 'en'], default='bn',
+                        help="Speech language: auto (Whisper only), Bengali, or English")
     parser.add_argument("--no-ui", action="store_true",
                         help="Run without opening explorer/notepad or waiting for ENTER key")
     args = parser.parse_args()
@@ -360,7 +379,7 @@ if __name__ == '__main__':
     if not input_file:
         # Step 2: Fall back to console input
         safe_print("\n========================================================")
-        safe_print("  ⚡ Instant Audio to Text Converter (বাংলা টেক্সট)     ")
+        safe_print("  ⚡ Instant Audio to Text Converter (অডিও থেকে টেক্সট) ")
         safe_print("  সমর্থিত: MP3, M4A, MP4, AAC, WAV, OGG, OPUS, FLAC ইত্যাদি")
         safe_print("========================================================")
         safe_print("[>] অডিও ফাইল ড্র্যাগ করে এনে ছেড়ে দিন অথবা পাথ পেস্ট করুন:")
@@ -370,7 +389,13 @@ if __name__ == '__main__':
             input_file = sys.stdin.readline().strip('"\' \n\r')
 
     if input_file and os.path.exists(input_file):
-        success = convert_audio_to_text(input_file, engine=args.engine, model_name=args.model, no_ui=args.no_ui)
+        success = convert_audio_to_text(
+            input_file,
+            engine=args.engine,
+            model_name=args.model,
+            no_ui=args.no_ui,
+            language=args.language,
+        )
         if success:
             if not args.no_ui:
                 safe_print("[OK] Notepad এবং File Explorer ওপেন হয়েছে!")
