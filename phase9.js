@@ -7,10 +7,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const state = window.VideoEditor;
     if (!state) return;
 
+    function clampClipSpeed(val) {
+        return Math.max(0.5, Math.min(4, Number(val) || 1));
+    }
+
     // --- Shared clip defaults (backward compatible) ---
     function ensureClipDefaults(clip) {
         if (!clip) return clip;
         if (clip.speed == null || isNaN(clip.speed)) clip.speed = 1;
+        if (!Array.isArray(clip.speedRanges)) clip.speedRanges = [];
         if (!clip.speedRamp || typeof clip.speedRamp !== 'object') {
             clip.speedRamp = { enabled: false, segments: [1, 1, 1] };
         } else {
@@ -61,17 +66,60 @@ document.addEventListener('DOMContentLoaded', () => {
         ensureClipDefaults(clip);
         const srcStart = clip.start || 0;
         const srcEnd = clip.end || 0;
+        const baseSpeed = clampClipSpeed(clip.speed);
+
+        if (Array.isArray(clip.speedRanges) && clip.speedRanges.length > 0 && srcEnd > srcStart + 0.02) {
+            const validRanges = clip.speedRanges
+                .map((r) => ({
+                    start: Math.max(srcStart, Math.min(srcEnd, Number(r.start) || 0)),
+                    end: Math.max(srcStart, Math.min(srcEnd, Number(r.end) || 0)),
+                    speed: clampClipSpeed(r.speed)
+                }))
+                .filter((r) => r.end > r.start + 0.05)
+                .sort((a, b) => a.start - b.start);
+
+            if (validRanges.length > 0) {
+                const rawSegs = [];
+                let cursor = srcStart;
+                validRanges.forEach((r) => {
+                    const rs = Math.max(cursor, r.start);
+                    const re = Math.min(srcEnd, r.end);
+                    if (re <= rs + 0.01) return;
+                    if (rs > cursor + 0.01) {
+                        rawSegs.push({ srcStart: cursor, srcEnd: rs, speed: baseSpeed });
+                    }
+                    rawSegs.push({ srcStart: rs, srcEnd: re, speed: r.speed });
+                    cursor = re;
+                });
+                if (cursor < srcEnd - 0.01) {
+                    rawSegs.push({ srcStart: cursor, srcEnd: srcEnd, speed: baseSpeed });
+                }
+                if (rawSegs.length > 0) {
+                    // Merge adjacent segments with matching speed
+                    const merged = [];
+                    rawSegs.forEach((seg) => {
+                        const prev = merged[merged.length - 1];
+                        if (prev && Math.abs(prev.speed - seg.speed) < 0.001) {
+                            prev.srcEnd = seg.srcEnd;
+                        } else {
+                            merged.push({ ...seg });
+                        }
+                    });
+                    return merged;
+                }
+            }
+        }
+
         if (clip.speedRamp && clip.speedRamp.enabled) {
             const segLen = Math.max(0, srcEnd - srcStart) / 3;
-            const speeds = clip.speedRamp.segments.map(s => Math.max(0.5, Math.min(2, Number(s) || 1)));
+            const speeds = clip.speedRamp.segments.map(clampClipSpeed);
             return [
                 { srcStart: srcStart, srcEnd: srcStart + segLen, speed: speeds[0] },
                 { srcStart: srcStart + segLen, srcEnd: srcStart + 2 * segLen, speed: speeds[1] },
                 { srcStart: srcStart + 2 * segLen, srcEnd: srcEnd, speed: speeds[2] }
             ];
         }
-        const speed = Math.max(0.5, Math.min(2, Number(clip.speed) || 1));
-        return [{ srcStart: srcStart, srcEnd: srcEnd, speed: speed }];
+        return [{ srcStart: srcStart, srcEnd: srcEnd, speed: baseSpeed }];
     }
 
     // Total OUTPUT (rendered-timeline) duration of the clip — replaces
@@ -134,6 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return cum;
     }
 
+    window.getClipSpeedSegments = getClipSpeedSegments;
     window.getClipOutputDuration = getClipOutputDuration;
     window.getClipSourceTimeForOutputElapsed = getClipSourceTimeForOutputElapsed;
     window.getClipSpeedAtSourceTime = getClipSpeedAtSourceTime;
@@ -761,6 +810,14 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- UI: clip speed, transition, ken burns, chroma ---
     const clipSpeedSlider = document.getElementById('clip-speed-slider');
     const clipSpeedVal = document.getElementById('clip-speed-val');
+    const speedRangeStartInput = document.getElementById('speed-range-start');
+    const speedRangeEndInput = document.getElementById('speed-range-end');
+    const speedRangeSetStartBtn = document.getElementById('speed-range-set-start-btn');
+    const speedRangeSetEndBtn = document.getElementById('speed-range-set-end-btn');
+    const speedRangeSpeedSlider = document.getElementById('speed-range-speed');
+    const speedRangeSpeedVal = document.getElementById('speed-range-speed-val');
+    const addSpeedRangeBtn = document.getElementById('add-speed-range-btn');
+    const speedRangesListEl = document.getElementById('speed-ranges-list');
     const speedRampToggle = document.getElementById('speed-ramp-toggle');
     const speedRampControls = document.getElementById('speed-ramp-controls');
     const speedRampSegSliders = [0, 1, 2].map(i => document.getElementById(`speed-ramp-seg-${i}`));
@@ -810,6 +867,8 @@ document.addEventListener('DOMContentLoaded', () => {
             clipSpeedSlider.value = clip.speed || 1;
             if (clipSpeedVal) clipSpeedVal.textContent = (clip.speed || 1).toFixed(2) + 'x';
         }
+
+        renderSpeedRangesList(clip);
 
         if (clip) {
             if (speedRampToggle) speedRampToggle.checked = !!(clip.speedRamp && clip.speedRamp.enabled);
@@ -898,15 +957,135 @@ document.addEventListener('DOMContentLoaded', () => {
         clipOffsetYSlider.addEventListener('change', () => recordEditorHistory('Clip vertical offset changed'));
     }
 
+    function formatSpeedTime(seconds) {
+        const s = Math.max(0, Number(seconds) || 0);
+        const mins = Math.floor(s / 60);
+        const rem = (s % 60).toFixed(1);
+        return `${String(mins).padStart(2, '0')}:${parseFloat(rem) < 10 ? '0' + rem : rem}`;
+    }
+
+    function parseSpeedTime(val) {
+        if (typeof val === 'number') return isFinite(val) ? val : NaN;
+        const str = String(val || '').trim();
+        if (!str) return NaN;
+        const parts = str.split(':');
+        if (parts.length === 2) {
+            const m = parseInt(parts[0], 10);
+            const s = parseFloat(parts[1]);
+            if (!isNaN(m) && !isNaN(s)) return m * 60 + s;
+        }
+        return parseFloat(str);
+    }
+
+    function renderSpeedRangesList(clip) {
+        if (!speedRangesListEl) return;
+        speedRangesListEl.innerHTML = '';
+        if (!clip || !Array.isArray(clip.speedRanges) || clip.speedRanges.length === 0) {
+            return;
+        }
+        const sorted = clip.speedRanges.slice().sort((a, b) => a.start - b.start);
+        sorted.forEach((r) => {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; border-radius:6px; background:rgba(15,23,42,0.55); border:1px solid rgba(56,189,248,0.22); font-size:12px;';
+            const info = document.createElement('span');
+            info.style.cssText = 'color:#e2e8f0; cursor:pointer; flex:1;';
+            info.title = 'ক্লিক করলে ভিডিওটি এই সময়ে যাবে';
+            info.textContent = `${formatSpeedTime(r.start)} – ${formatSpeedTime(r.end)}  →  ${clampClipSpeed(r.speed).toFixed(2)}x`;
+            info.addEventListener('click', () => {
+                if (state.video && clip.type !== 'image') {
+                    state.video.currentTime = Math.max(clip.start || 0, Math.min(clip.end || state.duration || 0, r.start));
+                    state.currentTime = state.video.currentTime;
+                    if (window.drawEditorFrame) window.drawEditorFrame();
+                }
+            });
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-sm';
+            delBtn.style.cssText = 'background:rgba(239,68,68,0.16); color:#fca5a5; border:1px solid rgba(239,68,68,0.35); padding:2px 7px; font-size:11px; border-radius:4px; cursor:pointer;';
+            delBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+            delBtn.title = 'এই স্পিড রেঞ্জ মুছুন';
+            delBtn.addEventListener('click', () => {
+                clip.speedRanges = (clip.speedRanges || []).filter((item) => item.id !== r.id);
+                renderSpeedRangesList(clip);
+                syncLiveClipPlaybackRate();
+                if (window.renderClipTimeline) window.renderClipTimeline();
+                if (window.drawEditorFrame) window.drawEditorFrame();
+                if (window.triggerAutoSave) window.triggerAutoSave();
+                recordEditorHistory('Timed speed range removed');
+            });
+            row.appendChild(info);
+            row.appendChild(delBtn);
+            speedRangesListEl.appendChild(row);
+        });
+    }
+
+    if (speedRangeSpeedSlider) {
+        speedRangeSpeedSlider.addEventListener('input', (e) => {
+            const val = clampClipSpeed(e.target.value);
+            if (speedRangeSpeedVal) speedRangeSpeedVal.textContent = val.toFixed(2) + 'x';
+        });
+    }
+
+    if (speedRangeSetStartBtn && speedRangeStartInput) {
+        speedRangeSetStartBtn.addEventListener('click', () => {
+            const t = (state.video && !isNaN(state.video.currentTime)) ? state.video.currentTime : (state.currentTime || 0);
+            speedRangeStartInput.value = formatSpeedTime(t);
+        });
+    }
+
+    if (speedRangeSetEndBtn && speedRangeEndInput) {
+        speedRangeSetEndBtn.addEventListener('click', () => {
+            const t = (state.video && !isNaN(state.video.currentTime)) ? state.video.currentTime : (state.currentTime || 0);
+            speedRangeEndInput.value = formatSpeedTime(t);
+        });
+    }
+
+    if (addSpeedRangeBtn) {
+        addSpeedRangeBtn.addEventListener('click', () => {
+            const clip = getActiveClip();
+            if (!clip) {
+                alert('প্রথমে একটি ভিডিও ক্লিপ লোড করুন।');
+                return;
+            }
+            ensureClipDefaults(clip);
+            const clipStart = clip.start || 0;
+            const clipEnd = clip.end || state.duration || 0;
+            let s = parseSpeedTime(speedRangeStartInput ? speedRangeStartInput.value : 0);
+            let e = parseSpeedTime(speedRangeEndInput ? speedRangeEndInput.value : 0);
+            if (!isFinite(s) || !isFinite(e)) {
+                alert('সঠিক Start এবং End সময় লিখুন (যেমন 00:10.0 বা 10)।');
+                return;
+            }
+            s = Math.max(clipStart, Math.min(clipEnd, s));
+            e = Math.max(clipStart, Math.min(clipEnd, e));
+            if (e <= s + 0.05) {
+                alert(`End সময় অবশ্যই Start সময়ের চেয়ে বড় এবং ক্লিপের সীমার (${formatSpeedTime(clipStart)} – ${formatSpeedTime(clipEnd)}) মধ্যে হতে হবে।`);
+                return;
+            }
+            const spd = clampClipSpeed(speedRangeSpeedSlider ? speedRangeSpeedSlider.value : 1.5);
+            clip.speedRanges.push({
+                id: 'sr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                start: s,
+                end: e,
+                speed: spd
+            });
+            renderSpeedRangesList(clip);
+            syncLiveClipPlaybackRate();
+            if (window.renderClipTimeline) window.renderClipTimeline();
+            if (window.drawEditorFrame) window.drawEditorFrame();
+            if (window.triggerAutoSave) window.triggerAutoSave();
+            recordEditorHistory('Timed speed range added');
+        });
+    }
+
     if (clipSpeedSlider) {
         clipSpeedSlider.addEventListener('input', (e) => {
             const clip = getActiveClip();
             if (!clip) return;
-            clip.speed = parseFloat(e.target.value) || 1;
+            clip.speed = clampClipSpeed(e.target.value);
             if (clipSpeedVal) clipSpeedVal.textContent = clip.speed.toFixed(2) + 'x';
-            if (clip.type !== 'image' && state.video && !(clip.speedRamp && clip.speedRamp.enabled)) {
-                state.video.playbackRate = clip.speed;
-            }
+            syncLiveClipPlaybackRate();
+            if (window.renderClipTimeline) window.renderClipTimeline();
             if (window.drawEditorFrame) window.drawEditorFrame();
         });
         clipSpeedSlider.addEventListener('change', () => recordEditorHistory('Clip speed changed'));
@@ -1577,19 +1756,23 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     };
     let lastRampSpeedApplied = null;
+    function syncLiveClipPlaybackRate() {
+        const clip = getActiveClip();
+        if (!clip || clip.type === 'image' || !state.video) {
+            lastRampSpeedApplied = null;
+            return;
+        }
+        const t = state.video.currentTime != null ? state.video.currentTime : (clip.start || 0);
+        const targetSpeed = getClipSpeedAtSourceTime(clip, t);
+        if (lastRampSpeedApplied === null || Math.abs(state.video.playbackRate - targetSpeed) > 0.001) {
+            state.video.playbackRate = targetSpeed;
+            lastRampSpeedApplied = targetSpeed;
+        }
+    }
+    window.syncLiveClipPlaybackRate = syncLiveClipPlaybackRate;
+
     if (state.video) {
-        state.video.addEventListener('timeupdate', () => {
-            const clip = getActiveClip();
-            if (!clip || clip.type === 'image' || !clip.speedRamp || !clip.speedRamp.enabled) {
-                lastRampSpeedApplied = null;
-                return;
-            }
-            const targetSpeed = getClipSpeedAtSourceTime(clip, state.video.currentTime);
-            if (targetSpeed !== lastRampSpeedApplied) {
-                state.video.playbackRate = targetSpeed;
-                lastRampSpeedApplied = targetSpeed;
-            }
-        });
+        state.video.addEventListener('timeupdate', syncLiveClipPlaybackRate);
     }
 
     // Apply playback rate when switching clips

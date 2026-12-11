@@ -1153,10 +1153,43 @@
                                 <h3>Clip Speed (ক্লিপ স্পিড)</h3>
                             </div>
                             <div class="card-body">
-                                <p class="help-text">সক্রিয় ক্লিপের ভিডিও টাইমিং 0.5x – 2x করুন। Export-এর duration-ও এই সেটিং অনুসরণ করে।</p>
+                                <p class="help-text">সক্রিয় ক্লিপের সাধারণ স্পিড 0.5x – 4x করুন (অডিওর পিচ ও মান স্বাভাবিক রেখে)।</p>
                                 <div class="slider-val-container">
-                                    <input type="range" id="clip-speed-slider" min="0.5" max="2" value="1" step="0.05">
+                                    <input type="range" id="clip-speed-slider" min="0.5" max="4" value="1" step="0.05">
                                     <span id="clip-speed-val">1.00x</span>
+                                </div>
+
+                                <!-- Timed Speed Ranges (Custom Start/End Speed) -->
+                                <div class="mt-3" style="border: 1px solid rgba(56,189,248,0.28); border-radius: 8px; padding: 10px; background: rgba(56,189,248,0.05);">
+                                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+                                        <h4 style="margin:0; font-size:13px; color:#bae6fd;"><i class="fa-solid fa-stopwatch"></i> নির্দিষ্ট সময়ের স্পিড (Timed Speed Ranges)</h4>
+                                    </div>
+                                    <p class="help-text" style="margin-bottom:8px;">ক্লিপের নির্দিষ্ট কোনো অংশের (Start–End সময়) স্পিড আলাদাভাবে বাড়ান বা কমান। বাকি অংশ উপরের সাধারণ স্পিডে চলবে।</p>
+                                    <div class="two-col-row" style="gap:8px;">
+                                        <div class="control-group" style="margin-bottom:6px;">
+                                            <label style="font-size:11px;">শুরু (Start — সেকেন্ড বা MM:SS)</label>
+                                            <div style="display:flex; gap:4px;">
+                                                <input type="text" id="speed-range-start" class="form-input" value="00:00.0" placeholder="00:00.0" style="padding:5px 8px; font-size:12px;">
+                                                <button type="button" id="speed-range-set-start-btn" class="btn btn-sm btn-outline" title="বর্তমান প্লেহেডের সময় বসান" style="white-space:nowrap; padding:4px 7px; font-size:11px;">📍 প্লেহেড</button>
+                                            </div>
+                                        </div>
+                                        <div class="control-group" style="margin-bottom:6px;">
+                                            <label style="font-size:11px;">শেষ (End — সেকেন্ড বা MM:SS)</label>
+                                            <div style="display:flex; gap:4px;">
+                                                <input type="text" id="speed-range-end" class="form-input" value="00:05.0" placeholder="00:05.0" style="padding:5px 8px; font-size:12px;">
+                                                <button type="button" id="speed-range-set-end-btn" class="btn btn-sm btn-outline" title="বর্তমান প্লেহেডের সময় বসান" style="white-space:nowrap; padding:4px 7px; font-size:11px;">📍 প্লেহেড</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="slider-val-container" style="margin-top:4px;">
+                                        <label style="min-width:65px; font-size:12px;">স্পিড:</label>
+                                        <input type="range" id="speed-range-speed" min="0.5" max="4" value="1.5" step="0.05">
+                                        <span id="speed-range-speed-val">1.50x</span>
+                                    </div>
+                                    <button type="button" id="add-speed-range-btn" class="btn btn-sm btn-primary btn-block mt-2" style="font-size:12px;">
+                                        <i class="fa-solid fa-plus"></i> নির্দিষ্ট সময়ে স্পিড যোগ করুন
+                                    </button>
+                                    <div id="speed-ranges-list" class="mt-2" style="display:flex; flex-direction:column; gap:6px;"></div>
                                 </div>
 
                                 <!-- Phase 11: Speed Ramping -->
@@ -1171,20 +1204,20 @@
                                     </label>
                                 </div>
                                 <div id="speed-ramp-controls" style="display:none;">
-                                    <p class="help-text">ক্লিপটাকে সমান ৩ ভাগে ভাগ করে প্রতিটা ভাগের নিজস্ব স্পিড দেওয়া যায় (উপরের একক Clip Speed স্লাইডার তখন উপেক্ষা করা হয়)। ধীরে-স্বাভাবিক-দ্রুত বা যেকোনো কম্বিনেশন — preview ও export দুই জায়গাতেই কাজ করে।</p>
+                                    <p class="help-text">ক্লিপটাকে সমান ৩ ভাগে ভাগ করে প্রতিটা ভাগের নিজস্ব স্পিড দেওয়া যায় (উপরে কোনো নির্দিষ্ট সময়ের স্পিড রেঞ্জ যোগ না থাকলে এটি কাজ করবে)।</p>
                                     <div class="slider-val-container">
                                         <label style="min-width:70px; font-size:12px;">শুরু (১/৩)</label>
-                                        <input type="range" id="speed-ramp-seg-0" min="0.5" max="2" value="1" step="0.05">
+                                        <input type="range" id="speed-ramp-seg-0" min="0.5" max="4" value="1" step="0.05">
                                         <span id="speed-ramp-seg-0-val">1.00x</span>
                                     </div>
                                     <div class="slider-val-container">
                                         <label style="min-width:70px; font-size:12px;">মাঝ (২/৩)</label>
-                                        <input type="range" id="speed-ramp-seg-1" min="0.5" max="2" value="1" step="0.05">
+                                        <input type="range" id="speed-ramp-seg-1" min="0.5" max="4" value="1" step="0.05">
                                         <span id="speed-ramp-seg-1-val">1.00x</span>
                                     </div>
                                     <div class="slider-val-container">
                                         <label style="min-width:70px; font-size:12px;">শেষ (৩/৩)</label>
-                                        <input type="range" id="speed-ramp-seg-2" min="0.5" max="2" value="1" step="0.05">
+                                        <input type="range" id="speed-ramp-seg-2" min="0.5" max="4" value="1" step="0.05">
                                         <span id="speed-ramp-seg-2-val">1.00x</span>
                                     </div>
                                 </div>

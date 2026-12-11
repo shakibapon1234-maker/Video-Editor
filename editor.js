@@ -3660,6 +3660,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
         
+        if (window.syncLiveClipPlaybackRate) window.syncLiveClipPlaybackRate();
         updatePlayhead();
         drawFrame();
         
@@ -4169,6 +4170,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         state.currentTime = sourceTime;
         if (target.type !== 'image') state.video.currentTime = sourceTime;
+        if (window.syncLiveClipPlaybackRate) window.syncLiveClipPlaybackRate();
         updatePlayhead();
         drawFrame();
     }
@@ -4382,7 +4384,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 applyPendingTimelineSeek(clip);
                 updatePlayhead();
                 updateCropDimensionsDisplay();
-                state.video.playbackRate = Math.max(0.5, Math.min(2, Number(clip.speed) || 1));
+                state.video.playbackRate = window.getClipSpeedAtSourceTime
+                    ? window.getClipSpeedAtSourceTime(clip, state.startTime)
+                    : Math.max(0.5, Math.min(4, Number(clip.speed) || 1));
                 drawFrame();
                 renderClipTimeline();
                 if (window.syncPhase9ClipUI) window.syncPhase9ClipUI();

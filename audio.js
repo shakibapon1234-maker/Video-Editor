@@ -1632,9 +1632,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (compressorNode && makeupGainNode) {
                         if (state.isNoiseCancelActive) {
                             const reductionDb = compressorNode.reduction || 0; // negative dB
-                            // Cap compensation at +9dB so we don't also blast
+                            // Cap compensation at +4dB so we don't blast
                             // residual background noise back up to full volume.
-                            const compensationDb = Math.min(9, -reductionDb);
+                            const compensationDb = Math.min(4, -reductionDb);
                             const targetGain = Math.pow(10, compensationDb / 20);
                             makeupGainNode.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.08);
                         } else {
@@ -1777,15 +1777,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!audioCtx || !highpassNode || !lowpassNode || !compressorNode) return;
         
         if (state.isNoiseCancelActive) {
-            // Speech-focused bandpass: removes low fan/handling rumble and the
-            // highest hiss while preserving the body and clarity of most voices.
-            highpassNode.frequency.setValueAtTime(110, audioCtx.currentTime);
-            lowpassNode.frequency.setValueAtTime(8000, audioCtx.currentTime);
+            // Speech-focused bandpass: removes low fan/handling rumble while keeping
+            // upper vocal clarity (and full 48kHz band when AI Denoise is active).
+            highpassNode.frequency.setValueAtTime(100, audioCtx.currentTime);
+            lowpassNode.frequency.setValueAtTime(state.isAiDenoiseActive ? 22000 : 14000, audioCtx.currentTime);
             
-            // The dedicated gate uses the user-selected threshold. Keep the
-            // compressor moderate so it levels speech instead of crushing it.
-            compressorNode.threshold.setValueAtTime(-20, audioCtx.currentTime);
-            compressorNode.ratio.setValueAtTime(3, audioCtx.currentTime);
+            // Gentle leveling so noise floor is not aggressively pumped up.
+            compressorNode.threshold.setValueAtTime(-16, audioCtx.currentTime);
+            compressorNode.ratio.setValueAtTime(2.2, audioCtx.currentTime);
             noiseGateIsOpen = true;
         } else {
             // Bypass filters
@@ -3579,33 +3578,33 @@ document.addEventListener('DOMContentLoaded', () => {
         // DSP nodes on the Speech path (video clips & voiceover)
         const hp = offlineCtx.createBiquadFilter();
         hp.type = 'highpass';
-        hp.frequency.setValueAtTime(state.isNoiseCancelActive ? Math.max(10, state.highpassFreq || 80) : 10, 0);
+        hp.frequency.setValueAtTime(state.isNoiseCancelActive ? Math.max(10, state.highpassFreq || 90) : 10, 0);
 
         const lp = offlineCtx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(state.isNoiseCancelActive ? Math.min(22000, state.lowpassFreq || 8000) : 22000, 0);
+        lp.frequency.setValueAtTime(
+            state.isNoiseCancelActive
+                ? (state.isAiDenoiseActive ? 22000 : Math.min(22000, state.lowpassFreq || 14000))
+                : 22000,
+            0
+        );
 
-        // Compressor
+        // Mild compressor used ONLY when Noise Cancellation is explicitly enabled;
+        // when disabled, keep speech uncompressed so room noise is never lifted.
         const comp = offlineCtx.createDynamicsCompressor();
-        comp.threshold.setValueAtTime(-20, 0);
-        comp.knee.setValueAtTime(18, 0);
-        comp.ratio.setValueAtTime(3, 0);
+        comp.threshold.setValueAtTime(-16, 0);
+        comp.knee.setValueAtTime(20, 0);
+        comp.ratio.setValueAtTime(2.2, 0);
         comp.attack.setValueAtTime(0.008, 0);
         comp.release.setValueAtTime(0.18, 0);
 
         const makeup = offlineCtx.createGain();
-        makeup.gain.setValueAtTime(1.0, 0);
+        makeup.gain.setValueAtTime(state.isNoiseCancelActive ? 1.05 : 1.0, 0);
 
         const speechGate = offlineCtx.createGain();
         speechGate.gain.setValueAtTime(1.0, 0);
 
-        // AI Denoise (RNNoise AudioWorklet) — the live preview graph inserts this
-        // between the lowpass filter and the noise gate (see routeAIDenoise/
-        // setAIDenoiseEnabled above). AudioWorkletNodes cannot be shared across
-        // contexts, so a fresh worklet module load + node is required here for
-        // the OfflineAudioContext used by the server-render pipeline. Without
-        // this, "AI Denoise" would appear enabled in the UI but silently have
-        // zero effect on the actual rendered/exported file.
+        // AI Denoise (RNNoise AudioWorklet)
         let offlineAiDenoiseNode = null;
         if (state.isAiDenoiseActive && offlineCtx.audioWorklet && window.WebAssembly) {
             try {
@@ -3621,7 +3620,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        // Route: hp -> lp -> [aiDenoise if enabled] -> speechGate -> comp -> makeup -> offlineCtx.destination
+        // Route: hp -> lp -> [aiDenoise if enabled] -> speechGate -> [comp if noiseCancel] -> makeup -> offlineCtx.destination
         hp.connect(lp);
         if (offlineAiDenoiseNode) {
             lp.connect(offlineAiDenoiseNode);
@@ -3629,14 +3628,48 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             lp.connect(speechGate);
         }
-        speechGate.connect(comp);
-        comp.connect(makeup);
+        if (state.isNoiseCancelActive) {
+            speechGate.connect(comp);
+            comp.connect(makeup);
+        } else {
+            speechGate.connect(makeup);
+        }
         makeup.connect(offlineCtx.destination);
 
         // --- 1. Video Clips Audio ---
         const introDur = state.introEnabled ? Math.max(0.3, parseFloat(state.introDuration) || 3) : 0;
         let timelineTime = introDur;
         const decodedVideoBuffers = [];
+        const renderedClipSegments = [];
+
+        function sliceAndStretchSegment(ctx, buffer, srcStart, srcEnd, speed, applyEdgeFade) {
+            const sr = buffer.sampleRate;
+            const startIdx = Math.max(0, Math.min(buffer.length, Math.floor(srcStart * sr)));
+            const endIdx = Math.max(startIdx + 1, Math.min(buffer.length, Math.floor(srcEnd * sr)));
+            const segLen = endIdx - startIdx;
+            if (segLen <= 0) return null;
+            const segBuf = ctx.createBuffer(buffer.numberOfChannels, segLen, sr);
+            for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+                const src = buffer.getChannelData(ch);
+                segBuf.copyToChannel(src.subarray(startIdx, endIdx), ch);
+            }
+            const spd = Math.max(0.5, Math.min(4, Number(speed) || 1));
+            const outBuf = Math.abs(spd - 1.0) > 0.01 ? timeStretchWSOLA(ctx, segBuf, 1 / spd) : segBuf;
+            if (applyEdgeFade) {
+                const fadeSamples = Math.min(Math.floor(sr * 0.005), Math.floor(outBuf.length / 4));
+                if (fadeSamples > 1) {
+                    for (let ch = 0; ch < outBuf.numberOfChannels; ch++) {
+                        const d = outBuf.getChannelData(ch);
+                        for (let i = 0; i < fadeSamples; i++) {
+                            const g = i / fadeSamples;
+                            d[i] *= g;
+                            d[outBuf.length - 1 - i] *= g;
+                        }
+                    }
+                }
+            }
+            return outBuf;
+        }
 
         // Pre-decode all video clips (skipped in fast direct render where FFmpeg natively handles video clips)
         if (!extraTracksOnly) {
@@ -3645,7 +3678,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const clipTrimDuration = Math.max(0, clip.end - clip.start);
                 if (clipTrimDuration <= 0) continue;
 
-                const clipSpeed = Math.max(0.5, Math.min(2, Number(clip.speed) || 1));
+                const clipSpeed = Math.max(0.5, Math.min(4, Number(clip.speed) || 1));
                 const clipOutputDuration = window.getClipOutputDuration ? window.getClipOutputDuration(clip) : (clipTrimDuration / clipSpeed);
 
                 let clipMediaBlob = clip.file || clip.blob;
@@ -3679,21 +3712,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 timelineTime += clipOutputDuration;
             }
 
-            // Add Video clips to offlineCtx
+            // Add Video clips to offlineCtx using pitch-preserving WSOLA time-stretching per speed segment
             decodedVideoBuffers.forEach(({ buffer, clip, timelineStart, clipTrimDuration, clipSpeed }) => {
-                const source = offlineCtx.createBufferSource();
-                source.buffer = buffer;
-                if (window.getClipSpeedSegments) {
-                    const segs = window.getClipSpeedSegments(clip);
-                    let segWallClockOffset = 0;
-                    segs.forEach((seg) => {
-                        source.playbackRate.setValueAtTime(seg.speed, timelineStart + segWallClockOffset);
-                        segWallClockOffset += Math.max(0, seg.srcEnd - seg.srcStart) / seg.speed;
-                    });
-                } else {
-                    source.playbackRate.setValueAtTime(clipSpeed, 0);
-                }
-
                 const clipGain = offlineCtx.createGain();
                 // Per-clip volume x master video volume. clip.volume defaults to
                 // 1.0 for clips created before this feature was added.
@@ -3730,19 +3750,39 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 // Connect voice changer if enabled on original video
+                let targetInputNode = clipGain;
                 if (state.applyVoiceChangerToVideo && state.voiceoverProfile && state.voiceoverProfile !== 'none') {
                     const changer = new VoiceChangerEffect(offlineCtx);
                     changer.setProfile(state.voiceoverProfile);
-                    source.connect(changer.input);
                     changer.output.connect(clipGain);
-                } else {
-                    source.connect(clipGain);
+                    targetInputNode = changer.input;
                 }
 
                 clipGain.connect(hp);
 
-                // Play the trimmed portion
-                source.start(timelineStart, clip.start, clipTrimDuration);
+                const segs = window.getClipSpeedSegments
+                    ? window.getClipSpeedSegments(clip)
+                    : [{ srcStart: clip.start || 0, srcEnd: (clip.start || 0) + clipTrimDuration, speed: clipSpeed }];
+                const hasMultiSegs = segs.length > 1;
+                let segWallClockOffset = 0;
+
+                segs.forEach((seg) => {
+                    const segSrcDur = Math.max(0, seg.srcEnd - seg.srcStart);
+                    if (segSrcDur <= 0.005) return;
+                    const segSpd = Math.max(0.5, Math.min(4, Number(seg.speed) || 1));
+                    const stretchedBuf = sliceAndStretchSegment(offlineCtx, buffer, seg.srcStart, seg.srcEnd, segSpd, hasMultiSegs);
+                    if (!stretchedBuf) return;
+
+                    const segSource = offlineCtx.createBufferSource();
+                    segSource.buffer = stretchedBuf;
+                    segSource.playbackRate.setValueAtTime(1.0, 0);
+                    segSource.connect(targetInputNode);
+
+                    const segStartAt = timelineStart + segWallClockOffset;
+                    segSource.start(segStartAt);
+                    renderedClipSegments.push({ buffer: stretchedBuf, startAt: segStartAt, duration: stretchedBuf.duration });
+                    segWallClockOffset += segSrcDur / segSpd;
+                });
             });
         }
 
@@ -3856,12 +3896,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
                 
-                // Check video clips
-                decodedVideoBuffers.forEach(({ buffer, clip, timelineStart, clipTrimDuration, clipSpeed }) => {
-                    const clipOutputDuration = clipTrimDuration / clipSpeed;
-                    if (t >= timelineStart && t < timelineStart + clipOutputDuration) {
-                        const clipTime = clip.start + (t - timelineStart) * clipSpeed;
-                        const sampleOffset = Math.floor(clipTime * buffer.sampleRate);
+                // Check time-stretched video clip segments (accurate for any speed/range)
+                renderedClipSegments.forEach(({ buffer, startAt, duration }) => {
+                    if (t >= startAt && t < startAt + duration) {
+                        const rel = t - startAt;
+                        const sampleOffset = Math.floor(rel * buffer.sampleRate);
                         if (sampleOffset < buffer.length) {
                             const len = Math.min(buffer.length - sampleOffset, Math.floor(interval * buffer.sampleRate));
                             const data = buffer.getChannelData(0);
@@ -3883,7 +3922,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     speechGate.gain.setValueAtTime(targetGate, t);
                 }
             }
-            makeup.gain.setValueAtTime(1.5, 0); // compensation for compressor
+            // Keep makeup moderate so residual noise is not boosted & peaks never clip
+            makeup.gain.setValueAtTime(1.05, 0);
         }
 
         // --- 4. Background Music Tracks ---
@@ -4008,10 +4048,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
                 
-                decodedVideoBuffers.forEach(({ buffer, clip, timelineStart, clipTrimDuration }) => {
-                    if (t >= timelineStart && t < timelineStart + clipTrimDuration) {
-                        const clipTime = clip.start + (t - timelineStart);
-                        const sampleOffset = Math.floor(clipTime * buffer.sampleRate);
+                renderedClipSegments.forEach(({ buffer, startAt, duration }) => {
+                    if (t >= startAt && t < startAt + duration) {
+                        const rel = t - startAt;
+                        const sampleOffset = Math.floor(rel * buffer.sampleRate);
                         if (sampleOffset < buffer.length) {
                             const len = Math.min(buffer.length - sampleOffset, Math.floor(interval * buffer.sampleRate));
                             const data = buffer.getChannelData(0);

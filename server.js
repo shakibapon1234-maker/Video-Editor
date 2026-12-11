@@ -944,6 +944,9 @@ function probeFastJoinClip(filePath) {
                 duration = parseInt(durMatch[1], 10) * 3600 + parseInt(durMatch[2], 10) * 60 + parseFloat(durMatch[3]);
             }
             const vLine = (out.match(/Stream #\d+:\d+.*?Video:[^\n]+/i) || [''])[0];
+            const codecMatch = vLine.match(/Video:\s*([a-z0-9_]+)/i);
+            const videoCodec = codecMatch ? codecMatch[1].toLowerCase() : '';
+            const hasAlpha = /alpha_mode\s*:\s*1/i.test(out) || /\byuva\w*/i.test(vLine);
             const resMatch = vLine.match(/,\s*(\d{2,5})x(\d{2,5})/);
             const fpsMatch = vLine.match(/([\d.]+)\s*fps/);
             const tbnMatch = vLine.match(/([\d.]+(?:k)?)\s*tbn/);
@@ -962,6 +965,8 @@ function probeFastJoinClip(filePath) {
                 filePath,
                 duration,
                 hasVideo: !!vLine,
+                videoCodec,
+                hasAlpha,
                 width: resMatch ? parseInt(resMatch[1], 10) : 1920,
                 height: resMatch ? parseInt(resMatch[2], 10) : 1080,
                 fps: fpsMatch ? parseFloat(fpsMatch[1]) : 30,
@@ -1459,7 +1464,18 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     const clip = clips[i];
                     const s = Math.max(0, parseFloat(clip.start) || 0);
                     const e = Math.max(s + 0.05, parseFloat(clip.end) || 99999);
-                    const spd = Math.max(0.25, Math.min(4, parseFloat(clip.speed) || 1));
+                    const fallbackSpd = Math.max(0.25, Math.min(4, parseFloat(clip.speed) || 1));
+
+                    const rawSegs = Array.isArray(clip.speedSegments) && clip.speedSegments.length > 0
+                        ? clip.speedSegments
+                            .map(seg => ({
+                                s: Math.max(0, parseFloat(seg.srcStart) || 0),
+                                e: Math.max(0, parseFloat(seg.srcEnd) || 0),
+                                spd: Math.max(0.25, Math.min(4, parseFloat(seg.speed) || 1))
+                            }))
+                            .filter(seg => seg.e > seg.s + 0.02)
+                        : [{ s, e, spd: fallbackSpd }];
+                    const segs = rawSegs.length > 0 ? rawSegs : [{ s, e, spd: fallbackSpd }];
 
                     let cropFilter = '';
                     const cx = parseFloat(clip.cropX) || 0;
@@ -1470,44 +1486,68 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                         cropFilter = `crop=trunc(iw*${cw.toFixed(4)}/2)*2:trunc(ih*${ch.toFixed(4)}/2)*2:trunc(iw*${cx.toFixed(4)}/2)*2:trunc(ih*${cy.toFixed(4)}/2)*2,`;
                     }
 
-                    const baseTrim = `[${i}:v]${cropFilter}trim=start=${s.toFixed(3)}:end=${e.toFixed(3)},setpts=(PTS-STARTPTS)/${spd.toFixed(3)},fps=30`;
-
-                    if (effectiveLayout === 'fit' && effectiveBg === 'blur') {
-                        filterParts.push(`${baseTrim},split=2[fg${i}][bg${i}]`);
-                        filterParts.push(`[bg${i}]scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},boxblur=25:5[blurred${i}]`);
-                        filterParts.push(`[fg${i}]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease[fgscaled${i}]`);
-                        filterParts.push(`[blurred${i}][fgscaled${i}]overlay=(W-w)/2:(H-h)/2,setsar=1[v${i}]`);
-                    } else if (effectiveLayout === 'fill') {
-                        filterParts.push(`${baseTrim},scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1[v${i}]`);
+                    // Split source pads when a clip has multiple timed speed segments
+                    const vSrcPads = [];
+                    if (segs.length === 1) {
+                        vSrcPads.push(`[${i}:v]`);
                     } else {
-                        filterParts.push(`${baseTrim},scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v${i}]`);
+                        const splitLabels = segs.map((_, k) => `[vsrc_${i}_${k}]`);
+                        filterParts.push(`[${i}:v]split=${segs.length}${splitLabels.join('')}`);
+                        vSrcPads.push(...splitLabels);
                     }
-                    videoLabels.push(`[v${i}]`);
 
-                    // Audio stream extraction per clip from native video files (only when needed)
-                    if (useNativeClipAudio) {
-                        const p = probes[i];
-                        if (p && p.hasAudio) {
-                            let aFilter = `[${i}:a]atrim=start=${s.toFixed(3)}:end=${e.toFixed(3)},asetpts=PTS-STARTPTS`;
-                            if (Math.abs(spd - 1.0) > 0.01) {
-                                let remSpd = spd;
-                                const tempoFilters = [];
-                                while (remSpd > 2.0) { tempoFilters.push('atempo=2.0'); remSpd /= 2.0; }
-                                while (remSpd < 0.5) { tempoFilters.push('atempo=0.5'); remSpd /= 0.5; }
-                                tempoFilters.push(`atempo=${remSpd.toFixed(3)}`);
-                                aFilter += `,${tempoFilters.join(',')}`;
-                            }
-                            aFilter += `,aformat=sample_rates=48000:channel_layouts=stereo[a${i}]`;
-                            filterParts.push(aFilter);
+                    const p = probes[i];
+                    const aSrcPads = [];
+                    if (useNativeClipAudio && p && p.hasAudio) {
+                        if (segs.length === 1) {
+                            aSrcPads.push(`[${i}:a]`);
                         } else {
-                            const segDur = Math.max(0.05, (e - s) / spd);
-                            filterParts.push(`aevalsrc=0:d=${segDur.toFixed(3)}:s=48000:c=stereo[a${i}]`);
+                            const asplitLabels = segs.map((_, k) => `[asrc_${i}_${k}]`);
+                            filterParts.push(`[${i}:a]asplit=${segs.length}${asplitLabels.join('')}`);
+                            aSrcPads.push(...asplitLabels);
                         }
-                        audioLabels.push(`[a${i}]`);
                     }
+
+                    segs.forEach((seg, k) => {
+                        const tag = `${i}_${k}`;
+                        const baseTrim = `${vSrcPads[k]}${cropFilter}trim=start=${seg.s.toFixed(3)}:end=${seg.e.toFixed(3)},setpts=(PTS-STARTPTS)/${seg.spd.toFixed(3)},fps=30`;
+
+                        if (effectiveLayout === 'fit' && effectiveBg === 'blur') {
+                            filterParts.push(`${baseTrim},split=2[fg${tag}][bg${tag}]`);
+                            filterParts.push(`[bg${tag}]scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},boxblur=25:5[blurred${tag}]`);
+                            filterParts.push(`[fg${tag}]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease[fgscaled${tag}]`);
+                            filterParts.push(`[blurred${tag}][fgscaled${tag}]overlay=(W-w)/2:(H-h)/2,setsar=1[v${tag}]`);
+                        } else if (effectiveLayout === 'fill') {
+                            filterParts.push(`${baseTrim},scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1[v${tag}]`);
+                        } else {
+                            filterParts.push(`${baseTrim},scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v${tag}]`);
+                        }
+                        videoLabels.push(`[v${tag}]`);
+
+                        // Audio stream extraction per segment from native video files (pitch-preserving atempo)
+                        if (useNativeClipAudio) {
+                            if (p && p.hasAudio) {
+                                let aFilter = `${aSrcPads[k]}atrim=start=${seg.s.toFixed(3)}:end=${seg.e.toFixed(3)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo`;
+                                if (Math.abs(seg.spd - 1.0) > 0.01) {
+                                    let remSpd = seg.spd;
+                                    const tempoFilters = [];
+                                    while (remSpd > 2.0) { tempoFilters.push('atempo=2.0'); remSpd /= 2.0; }
+                                    while (remSpd < 0.5) { tempoFilters.push('atempo=0.5'); remSpd /= 0.5; }
+                                    tempoFilters.push(`atempo=${remSpd.toFixed(3)}`);
+                                    aFilter += `,${tempoFilters.join(',')}`;
+                                }
+                                aFilter += `[a${tag}]`;
+                                filterParts.push(aFilter);
+                            } else {
+                                const segDur = Math.max(0.05, (seg.e - seg.s) / seg.spd);
+                                filterParts.push(`aevalsrc=0:d=${segDur.toFixed(3)}:s=48000:c=stereo[a${tag}]`);
+                            }
+                            audioLabels.push(`[a${tag}]`);
+                        }
+                    });
                 });
 
-                filterParts.push(`${videoLabels.join('')}concat=n=${inputPaths.length}:v=1:a=0[vout]`);
+                filterParts.push(`${videoLabels.join('')}concat=n=${videoLabels.length}:v=1:a=0[vout]`);
 
                 console.log(`[FastDirectRender] Request received: ${clips.length} clips, ${(blurRegions || []).length} blur regions`);
                 let finalVideoLabel = '[vout]';
@@ -1611,17 +1651,36 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                         if (fs.existsSync(candidate)) etPath = candidate;
                     }
                     if (!etPath && et.base64) {
-                        let ext = '.mp4';
-                        if (et.type === 'gif') ext = '.gif';
-                        else if (et.type === 'image') ext = '.png';
+                        let ext = et.type === 'gif' ? '.gif' : (et.type === 'image' ? '.png' : '.mp4');
+                        const mimeMatch = String(et.base64).match(/^data:(image|video)\/([a-z0-9+.-]+);base64,/i);
+                        if (mimeMatch) {
+                            const sub = mimeMatch[2].toLowerCase();
+                            if (sub === 'webm') ext = '.webm';
+                            else if (sub === 'quicktime') ext = '.mov';
+                            else if (sub === 'x-matroska') ext = '.mkv';
+                            else if (sub === 'mp4') ext = '.mp4';
+                            else if (sub === 'gif') ext = '.gif';
+                            else if (sub === 'png') ext = '.png';
+                            else if (sub === 'jpeg' || sub === 'jpg') ext = '.jpg';
+                            else if (sub === 'webp') ext = '.webp';
+                        } else if (et.name && path.extname(et.name)) {
+                            ext = path.extname(et.name).toLowerCase();
+                        }
                         etPath = path.join(tempDir, `extra_${eti}${ext}`);
                         const cleanB64 = et.base64.replace(/^data:[^;]+;base64,/, '');
                         fs.writeFileSync(etPath, Buffer.from(cleanB64, 'base64'));
                     }
                     if (etPath) {
-                        extraTrackInputPaths.push({ path: etPath, meta: et });
+                        extraTrackInputPaths.push({ path: etPath, meta: et, probe: null });
                     }
                 }
+
+                // Probe video extra tracks (e.g., to detect VP8/VP9 WebM alpha streams)
+                await Promise.all(extraTrackInputPaths.map(async (et) => {
+                    if (et.meta && et.meta.type === 'video') {
+                        et.probe = await probeFastJoinClip(et.path);
+                    }
+                }));
 
                 // Apply extra track overlays on top of finalVideoLabel
                 // Each extra track clip is overlaid with time-based enable expressions
@@ -1681,12 +1740,13 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                             filterParts.push(`${finalVideoLabel}${scaledLabel}overlay=0:0:enable='between(t,${etStart.toFixed(3)},${etEnd.toFixed(3)})'${nextLabel}`);
                         }
                     } else {
-                        // Video clip: trim, offset PTS, scale, format=rgba
+                        // Video clip: trim, normalize VFR/timestamps, preserve RGBA alpha, scale
+                        const videoSetup = `trim=start=${etSrcStart.toFixed(3)}:end=${etSrcEnd.toFixed(3)},setpts=PTS-STARTPTS,fps=30,setpts=PTS+${etStart.toFixed(3)}/TB,format=rgba${opacityFilter}`;
                         if (hasTransform) {
-                            filterParts.push(`[${etInputIdx}:v]trim=start=${etSrcStart.toFixed(3)}:end=${etSrcEnd.toFixed(3)},setpts=PTS-STARTPTS+${etStart.toFixed(3)}/TB,scale=${overlayW}:-2:flags=lanczos,format=rgba${opacityFilter}${scaledLabel}`);
+                            filterParts.push(`[${etInputIdx}:v]${videoSetup},scale=${overlayW}:-2:flags=lanczos${scaledLabel}`);
                             filterParts.push(`${finalVideoLabel}${scaledLabel}overlay=${overlayPos}:enable='between(t,${etStart.toFixed(3)},${etEnd.toFixed(3)})'${nextLabel}`);
                         } else {
-                            filterParts.push(`[${etInputIdx}:v]trim=start=${etSrcStart.toFixed(3)}:end=${etSrcEnd.toFixed(3)},setpts=PTS-STARTPTS+${etStart.toFixed(3)}/TB,scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},format=rgba${opacityFilter},setsar=1${scaledLabel}`);
+                            filterParts.push(`[${etInputIdx}:v]${videoSetup},scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1${scaledLabel}`);
                             filterParts.push(`${finalVideoLabel}${scaledLabel}overlay=0:0:enable='between(t,${etStart.toFixed(3)},${etEnd.toFixed(3)})'${nextLabel}`);
                         }
                     }
@@ -1902,7 +1962,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
 
                 let currentALabel = null;
                 if (useNativeClipAudio && audioLabels.length > 0) {
-                    filterParts.push(`${audioLabels.join('')}concat=n=${inputPaths.length}:v=0:a=1[aclipout]`);
+                    filterParts.push(`${audioLabels.join('')}concat=n=${audioLabels.length}:v=0:a=1[aclipout]`);
                     currentALabel = '[aclipout]';
                     if (Array.isArray(duckIntervals) && duckIntervals.length > 0) {
                         let volExpr = '1';
@@ -1946,11 +2006,27 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     cmd.input(audioPath);
                 }
                 // Add extra track image/video inputs
-                // GIF files need -ignore_loop 0 and -stream_loop -1 so they animate properly
+                // GIF files need -ignore_loop 0 and -stream_loop -1 so they animate properly.
+                // VP8/VP9 WebM inputs require libvpx/libvpx-vp9 explicitly so FFmpeg decodes their alpha channel.
                 extraTrackInputPaths.forEach(et => {
                     const isGifInput = et.meta && et.meta.type === 'gif';
+                    const isVideoInput = et.meta && et.meta.type === 'video';
+                    const opts = [];
                     if (isGifInput) {
-                        cmd.input(et.path).inputOptions(['-ignore_loop', '0', '-stream_loop', '-1']);
+                        opts.push('-ignore_loop', '0', '-stream_loop', '-1');
+                    } else if (isVideoInput) {
+                        const codec = (et.probe && et.probe.videoCodec) || '';
+                        if (codec === 'vp9' || (!codec && /\.webm$/i.test(et.path))) {
+                            opts.push('-c:v', 'libvpx-vp9');
+                        } else if (codec === 'vp8') {
+                            opts.push('-c:v', 'libvpx');
+                        }
+                        if (et.meta.loopVideo) {
+                            opts.push('-stream_loop', '-1');
+                        }
+                    }
+                    if (opts.length > 0) {
+                        cmd.input(et.path).inputOptions(opts);
                     } else {
                         cmd.input(et.path);
                     }

@@ -476,7 +476,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const hasExtraTracks = Array.isArray(state.extraTracks) && state.extraTracks.some(t => 
                 !t.muted && (t.type === 'audio' || t.type === 'video') && (t.clips || []).length > 0
             );
-            const hasAudioEffects = !!(state.isNoiseCancelActive || state.isAiDenoiseActive || (state.videoVoiceChanger && state.videoVoiceChanger !== 'normal'));
+            const hasAudioEffects = !!(state.isNoiseCancelActive || state.isAiDenoiseActive || (state.applyVoiceChangerToVideo && state.voiceoverProfile && state.voiceoverProfile !== 'none') || (state.videoVoiceChanger && state.videoVoiceChanger !== 'normal'));
             const duckIntervals = (typeof window.getMultitrackAudioDuckingIntervals === 'function')
                 ? window.getMultitrackAudioDuckingIntervals()
                 : [];
@@ -534,6 +534,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (resolvedPath) c.filePath = resolvedPath;
 
+                const speedSegments = (typeof window.getClipSpeedSegments === 'function')
+                    ? window.getClipSpeedSegments(c)
+                    : null;
+
                 const clipObj = {
                     id: c.id,
                     name: c.name || `clip_${i + 1}.mp4`,
@@ -541,6 +545,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     start: c.start || 0,
                     end: c.end || c.duration,
                     speed: c.speed || 1,
+                    speedSegments: (Array.isArray(speedSegments) && speedSegments.length > 0) ? speedSegments : null,
                     cropX: c.cropX !== undefined ? c.cropX : (state.cropX || 0),
                     cropY: c.cropY !== undefined ? c.cropY : (state.cropY || 0),
                     cropW: c.cropW !== undefined ? c.cropW : (state.cropW || 1),
@@ -911,55 +916,79 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-// --- Map Active Branding Overlays, B-Roll Images & Watermark Logo into Ultra-Fast Render ---
+// --- Map Active Branding Overlays, B-Roll Images/Videos & Watermark Logo into Ultra-Fast Render ---
             if (Array.isArray(state.brollOverlays)) {
                 for (let bi = 0; bi < state.brollOverlays.length; bi++) {
                     const b = state.brollOverlays[bi];
                     if (!b) continue;
                     if (options.separateClip && b.clipId && b.clipId !== 'all' && b.clipId !== options.separateClip.id) continue;
-                    let bFilePath = b.filePath || (b.file && b.file.path) || '';
+                    if (b.type === 'text' || b.type === 'cash' || b.type === 'built-in') continue;
+
+                    let bFilePath = b.filePath || '';
+                    if (!bFilePath && b.file) {
+                        try {
+                            if (window.electronAPI && typeof window.electronAPI.getPathForFile === 'function') {
+                                bFilePath = window.electronAPI.getPathForFile(b.file) || '';
+                            }
+                        } catch (_) {}
+                        if (!bFilePath && b.file.path) bFilePath = b.file.path;
+                    }
                     if (!bFilePath && b.name) {
                         if (/logo/i.test(b.name)) bFilePath = 'assets/branding/logo.gif';
                         else if (/tutorial/i.test(b.name)) bFilePath = 'assets/branding/banner_tutorial_neon.gif';
                         else if (/helpline|contact/i.test(b.name)) bFilePath = 'assets/branding/banner_contact.gif';
                     }
+
+                    const bIsVideo = b.type === 'video' || /\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(b.name || '') || /\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(bFilePath || '');
+                    const bIsGif = !bIsVideo && (b.type === 'gif' || /\.gif$/i.test(b.name || '') || /\.gif$/i.test(bFilePath || ''));
+
                     let bBase64 = null;
                     if (!bFilePath) {
-                        // imageImg is the property name set in editor.js for brollOverlay images
-                        const bImg = b.imageImg || b.img || null;
-                        if (bImg && bImg.src && bImg.src.startsWith('data:')) {
-                            bBase64 = bImg.src;
-                        } else if (bImg && bImg.complete && bImg.naturalWidth > 0) {
-                            try {
-                                const tempC = document.createElement('canvas');
-                                tempC.width = bImg.naturalWidth;
-                                tempC.height = bImg.naturalHeight;
-                                const tctx = tempC.getContext('2d');
-                                tctx.drawImage(bImg, 0, 0);
-                                bBase64 = tempC.toDataURL('image/png');
-                            } catch (_) {}
-                        } else if (b.file && typeof FileReader !== 'undefined') {
-                            try {
-                                bBase64 = await new Promise(res => {
-                                    const r = new FileReader();
-                                    r.onloadend = () => res(r.result);
-                                    r.readAsDataURL(b.file);
-                                });
-                            } catch (_) {}
+                        if (bIsVideo) {
+                            const videoBlobSource = b.file || (b.videoUrl ? await fetch(b.videoUrl).then(r => r.blob()).catch(() => null) : null);
+                            if (videoBlobSource && typeof FileReader !== 'undefined') {
+                                try {
+                                    bBase64 = await new Promise(res => {
+                                        const r = new FileReader();
+                                        r.onloadend = () => res(r.result);
+                                        r.readAsDataURL(videoBlobSource);
+                                    });
+                                } catch (_) {}
+                            }
+                        } else {
+                            // imageImg is the property name set in editor.js for brollOverlay images
+                            const bImg = b.imageImg || b.img || null;
+                            if (bImg && bImg.src && bImg.src.startsWith('data:')) {
+                                bBase64 = bImg.src;
+                            } else if (bImg && bImg.complete && bImg.naturalWidth > 0) {
+                                try {
+                                    const tempC = document.createElement('canvas');
+                                    tempC.width = bImg.naturalWidth;
+                                    tempC.height = bImg.naturalHeight;
+                                    const tctx = tempC.getContext('2d');
+                                    tctx.drawImage(bImg, 0, 0);
+                                    bBase64 = tempC.toDataURL('image/png');
+                                } catch (_) {}
+                            } else if (b.file && typeof FileReader !== 'undefined') {
+                                try {
+                                    bBase64 = await new Promise(res => {
+                                        const r = new FileReader();
+                                        r.onloadend = () => res(r.result);
+                                        r.readAsDataURL(b.file);
+                                    });
+                                } catch (_) {}
+                            }
                         }
                     }
 
                     if (bFilePath || bBase64) {
                         const bSizePercent = (typeof b.size === 'number' ? b.size : 100);
                         const isFullscreen100 = (b.mode === 'fullscreen' && bSizePercent >= 99.9 && !b._fsPosSet);
-                        const bW = Math.max(0.05, Math.min(1.0, bSizePercent / 100));
+                        const bW = Math.max(0.05, Math.min(1.0, (b.mode !== 'fullscreen' && typeof b.pipW === 'number') ? b.pipW : (bSizePercent / 100)));
 
                         // Exact top-left normalized coordinates matching editor canvas (boxX = b.x * canvasW, boxY = b.y * canvasH)
                         const bX = (typeof b.x === 'number') ? b.x : (isFullscreen100 ? 0 : 0.05);
                         const bY = (typeof b.y === 'number') ? b.y : (isFullscreen100 ? 0 : 0.5);
-
-                        // GIF files need special FFmpeg handling (ignore_loop, palette)
-                        const bIsGif = b.type === 'gif' || /\.gif$/i.test(b.name || '') || /\.gif$/i.test(bFilePath || '');
 
                         // Convert clip-relative startSec/endSec → global timeline absolute seconds.
                         // brollOverlay.clipId tells us which clip the overlay belongs to.
@@ -972,14 +1001,15 @@ document.addEventListener('DOMContentLoaded', () => {
                         const bDur         = bEndGlobal - bStartGlobal;
 
                         extraTracksPayload.push({
-                            type: bIsGif ? 'gif' : 'image',
-                            name: b.name || `broll_${bi}.png`,
+                            type: bIsVideo ? 'video' : (bIsGif ? 'gif' : 'image'),
+                            name: b.name || (bIsVideo ? `broll_${bi}.webm` : `broll_${bi}.png`),
                             filePath: bFilePath,
                             base64: bBase64,
                             timelineOffset: bStartGlobal,
                             sourceStart: 0,
                             sourceEnd: bDur,
                             duration: totalDuration,
+                            loopVideo: bIsVideo ? (b.loopVideo !== false) : false,
                             posX: bX,
                             posY: bY,
                             posW: bW,
