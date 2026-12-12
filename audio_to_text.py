@@ -171,7 +171,11 @@ def convert_with_google(file_path, language='bn'):
         r = sr.Recognizer()
         sound = AudioSegment.from_wav(temp_wav)
 
-        chunk_length_ms = 12000  # 12-second chunks
+        # Short requests make subtitle timing useful.  A 12-second request
+        # made a sentence spoken after a 5-second intro appear from 00:00:00,
+        # because Google returns text but no word-level timestamps.  Five
+        # seconds keeps the first spoken cue close to where speech begins.
+        chunk_length_ms = 5000
         chunks = [sound[i:i + chunk_length_ms] for i in range(0, len(sound), chunk_length_ms)]
         total_chunks = len(chunks)
 
