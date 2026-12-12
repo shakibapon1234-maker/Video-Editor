@@ -1840,6 +1840,8 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     return `&H00${value.slice(4, 6)}${value.slice(2, 4)}${value.slice(0, 2)}`;
                 };
                 const subtitleColor = assColor(subtitleCfg.color, 'FFFFFF');
+                const subtitleHighlightColor = assColor(subtitleCfg.highlightColor, 'FFE600');
+                const wordHighlightEnabled = !!subtitleCfg.highlightEnabled;
                 const subtitleOutline = assColor(subtitleCfg.outlineColor, '000000');
                 const subtitleBorder = Math.max(1, Math.min(8, Number(subtitleCfg.outlineWidth) || 3));
                 const subtitleAlignment = subtitleCfg.position === 'top' ? 8 : (subtitleCfg.position === 'middle' ? 5 : 2);
@@ -1854,19 +1856,34 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     .replace(/\\/g, '\\\\')
                     .replace(/[{}]/g, '')
                     .replace(/[\r\n]+/g, '\\N');
+                // ASS karaoke tags keep the browser preview's simple, evenly
+                // paced word-by-word animation.  PrimaryColour is the colour
+                // after a word has been spoken; SecondaryColour is its colour
+                // while it is waiting to be highlighted.
+                const assKaraokeText = (text, cueStart, cueEnd) => {
+                    const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+                    if (!wordHighlightEnabled || words.length < 2) return assEscape(text);
+                    const durationCs = Math.max(words.length, Math.round(Math.max(0.01, cueEnd - cueStart) * 100));
+                    const baseDuration = Math.floor(durationCs / words.length);
+                    let extraCs = durationCs % words.length;
+                    return words.map(word => {
+                        const wordDuration = baseDuration + (extraCs-- > 0 ? 1 : 0);
+                        return `{\\k${wordDuration}}${assEscape(word)}`;
+                    }).join(' ');
+                };
                 const validSubtitleCues = subtitleList.filter(cue => cue && String(cue.text || '').trim());
                 if (validSubtitleCues.length) {
                     const assLines = [
                         '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${targetW}`, `PlayResY: ${targetH}`,
                         '', '[V4+ Styles]',
                         'Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
-                        `Style: Bengali,Nirmala UI,${subtitleFontSize},${subtitleColor},${subtitleColor},${subtitleOutline},&H80000000,1,0,0,0,100,100,0,0,1,${subtitleBorder},0,${subtitleAlignment},48,48,${Math.round(targetH * 0.08)},1`,
+                        `Style: Bengali,Nirmala UI,${subtitleFontSize},${wordHighlightEnabled ? subtitleHighlightColor : subtitleColor},${subtitleColor},${subtitleOutline},&H80000000,1,0,0,0,100,100,0,0,1,${subtitleBorder},0,${subtitleAlignment},48,48,${Math.round(targetH * 0.08)},1`,
                         '', '[Events]', 'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text'
                     ];
                     validSubtitleCues.forEach(cue => {
                         const cueStart = Math.max(0, Number(cue.startSec) || 0);
                         const cueEnd = Math.max(cueStart + 0.1, Number(cue.endSec) || cueStart + 3);
-                        assLines.push(`Dialogue: 0,${assTimestamp(cueStart)},${assTimestamp(cueEnd)},Bengali,,0,0,0,,${assEscape(cue.text)}`);
+                        assLines.push(`Dialogue: 0,${assTimestamp(cueStart)},${assTimestamp(cueEnd)},Bengali,,0,0,0,,${assKaraokeText(cue.text, cueStart, cueEnd)}`);
                     });
                     const subtitleAssPath = path.join(tempDir, 'subtitles.ass');
                     fs.writeFileSync(subtitleAssPath, `\ufeff${assLines.join('\r\n')}\r\n`, 'utf8');
