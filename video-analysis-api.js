@@ -1,3 +1,4 @@
+const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
@@ -172,6 +173,48 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         });
     }
 
+    // Editor Auto Subtitle: transcribe the actual uploaded video audio.  The
+    // browser SpeechRecognition API only hears the microphone, not a video's
+    // internal audio, which is why the previous button appeared to run but did
+    // not create captions for a tutorial recording.
+    app.post('/api/auto-subtitle', express.raw({ type: '*/*', limit: '2gb' }), async (req, res) => {
+        if (!req.body || !req.body.length) {
+            return res.status(400).json({ error: 'ভিডিও ফাইল পাওয়া যায়নি।' });
+        }
+        const originalName = path.basename(String(req.query.filename || 'video.mp4'));
+        const ext = path.extname(originalName).toLowerCase();
+        if (!SUPPORTED_EXTENSIONS.has(ext)) {
+            return res.status(400).json({ error: 'সমর্থিত ভিডিও ফাইল দিন।' });
+        }
+        const language = ['bn', 'en'].includes(String(req.query.language)) ? String(req.query.language) : 'bn';
+        const id = `subtitle_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+        const dir = path.join(tempDir, id);
+        fs.mkdirSync(dir, { recursive: true });
+        const inputPath = path.join(dir, `input${ext}`);
+        const session = { inputPath, engine: 'google', language, processes: new Set() };
+        try {
+            fs.writeFileSync(inputPath, req.body);
+            let transcription;
+            try {
+                transcription = await transcribeVideo(session);
+            } catch (error) {
+                // Google Speech can be temporarily unavailable; retain a local
+                // fallback rather than returning an empty subtitle result.
+                session.engine = 'whisper';
+                transcription = await transcribeVideo(session);
+            }
+            if (!transcription.transcript && !transcription.subtitles) {
+                throw new Error('কোনো বক্তব্য শনাক্ত হয়নি। ভিডিওর অডিও আছে কি না পরীক্ষা করুন।');
+            }
+            res.json({ transcript: transcription.transcript, subtitles: transcription.subtitles, language });
+        } catch (error) {
+            res.status(500).json({ error: error && error.message ? error.message : String(error) });
+        } finally {
+            for (const proc of session.processes) { try { proc.kill(); } catch (_) {} }
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     function createArchive(session, frames) {
         const archivePath = path.join(session.dir, 'video-analysis.zip');
         const output = fs.createWriteStream(archivePath);
@@ -266,7 +309,7 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         if (!Number.isInteger(intervalSeconds) || intervalSeconds < 5 || intervalSeconds > 3600) {
             return res.status(400).json({ error: 'Screenshot interval ৫ থেকে ৩৬০০ সেকেন্ডের মধ্যে দিন।' });
         }
-        const engine = String(req.query.engine || 'whisper');
+        const engine = String(req.query.engine || 'google');
         if (!['whisper', 'google'].includes(engine)) {
             return res.status(400).json({ error: 'Transcription engine নির্বাচনটি বৈধ নয়।' });
         }

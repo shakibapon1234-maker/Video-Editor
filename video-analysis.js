@@ -33,6 +33,11 @@
         screenshotGrid: $('screenshotGrid')
     };
 
+    // Google Speech is the reliable default for Bengali tutorial narration.
+    // Offline Whisper remains available when keeping audio on this computer is
+    // more important than transcription accuracy.
+    if (els.engine) els.engine.value = 'google';
+
     let selectedFile = null;
     let uploadRequest = null;
     let activeSessionId = '';

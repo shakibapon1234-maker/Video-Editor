@@ -229,14 +229,22 @@ def convert_with_whisper(file_path, model_name='small', language='bn'):
 
     safe_print("[*] ট্রান্সক্রিপশন চলছে... দয়া করে অপেক্ষা করুন...")
 
+    # Prime Bengali recognition. Short/noisy recordings otherwise sometimes
+    # produce a repeated string of unrelated glyphs instead of no speech.
+    prompt = None
+    if language == 'bn':
+        prompt = '\u09ac\u09be\u0982\u09b2\u09be \u09ad\u09be\u09b7\u09be\u09b0 \u09b8\u09c1\u09a8\u09bf\u09b0\u09cd\u09a6\u09bf\u09b7\u09cd\u099f \u09b2\u09bf\u09aa\u09bf\u09a8\u09cd\u09a4\u09b0 \u0995\u09b0\u09c1\u09a8\u0964'
+
     result = model.transcribe(
         file_path,
         language=None if language == 'auto' else language,
         task='transcribe',
+        initial_prompt=prompt,
         condition_on_previous_text=False,
         temperature=0.0,
         compression_ratio_threshold=2.4,
         no_speech_threshold=0.6,
+        hallucination_silence_threshold=1.5,
         verbose=False,
     )
 
@@ -247,6 +255,19 @@ def convert_with_whisper(file_path, model_name='small', language='bn'):
 
     final_transcript = result.get('text', '').strip()
     segments = result.get('segments', [])
+
+    # Do not show an invalid Whisper hallucination as a Bengali transcript.
+    # Bengali can include English names and numbers, so only reject text that
+    # is overwhelmingly another script or is a repeated-character run.
+    if language == 'bn' and final_transcript:
+        letters = [ch for ch in final_transcript if ch.isalpha()]
+        bengali_letters = [ch for ch in letters if '\u0980' <= ch <= '\u09ff']
+        repeated_run = any(final_transcript[i] == final_transcript[i - 1] == final_transcript[i - 2]
+                           for i in range(2, len(final_transcript)))
+        if (len(letters) >= 8 and len(bengali_letters) / len(letters) < 0.45) or repeated_run:
+            safe_print('[!] Whisper returned invalid Bengali-looking text; ignoring it.')
+            final_transcript = ''
+            segments = []
 
     srt_entries = []
     for i, seg in enumerate(segments, 1):

@@ -2951,21 +2951,60 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (generateSubtitleBtn) {
-        if (!SpeechRecognitionImpl) {
-            generateSubtitleBtn.disabled = true;
-            if (subtitleBrowserWarning) subtitleBrowserWarning.style.display = 'block';
-        } else {
-            generateSubtitleBtn.addEventListener('click', () => {
-                if (state.isSubtitleRecognitionActive) {
-                    if (subtitleStopTimeout) {
-                        clearTimeout(subtitleStopTimeout);
-                        subtitleStopTimeout = null;
-                    }
-                    stopSubtitleRecognition();
-                } else {
-                    startSubtitleRecognition();
-                }
+        generateSubtitleBtn.addEventListener('click', generateSubtitlesFromVideo);
+    }
+
+    function parseAutoSubtitleSrt(srt) {
+        const toSeconds = value => {
+            const parts = String(value).replace(',', '.').split(':').map(Number);
+            return parts[0] * 3600 + parts[1] * 60 + parts[2];
+        };
+        return String(srt || '').trim().split(/\r?\n\s*\r?\n/).map(block => {
+            const lines = block.trim().split(/\r?\n/);
+            const timeLine = lines.find(line => line.includes('-->'));
+            if (!timeLine) return null;
+            const match = /([\d:,.]+)\s*-->\s*([\d:,.]+)/.exec(timeLine);
+            if (!match) return null;
+            return { startSec: toSeconds(match[1]), endSec: toSeconds(match[2]), text: lines.slice(lines.indexOf(timeLine) + 1).join(' ').trim() };
+        }).filter(cue => cue && cue.text);
+    }
+
+    async function generateSubtitlesFromVideo() {
+        const clip = (state.clips || []).find(item => item && item.file && !/intro|outro/i.test(item.name || ''));
+        if (!clip) {
+            alert('আগে একটি মূল ভিডিও ক্লিপ যোগ করুন।');
+            return;
+        }
+        const originalLabel = generateSubtitleBtn.innerHTML;
+        generateSubtitleBtn.disabled = true;
+        generateSubtitleBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> অডিও থেকে সাবটাইটেল তৈরি হচ্ছে…';
+        try {
+            const response = await fetch(`/api/auto-subtitle?filename=${encodeURIComponent(clip.name || 'video.mp4')}&language=bn`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: clip.file
             });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'সাবটাইটেল তৈরি করা যায়নি।');
+            const cues = parseAutoSubtitleSrt(data.subtitles);
+            if (!cues.length) throw new Error('কোনো timestamp-সহ বক্তব্য পাওয়া যায়নি।');
+            state.subtitles = cues.map((cue, index) => ({
+                id: Date.now() + index + Math.random(), text: cue.text,
+                startSec: cue.startSec, endSec: Math.max(cue.startSec + 0.35, cue.endSec)
+            }));
+            state.subtitlesEnabled = true;
+            if (subtitleEnabledToggle) subtitleEnabledToggle.checked = true;
+            renderSubtitleList();
+            if (window.drawEditorFrame) window.drawEditorFrame();
+            if (window.recordEditorHistory) window.recordEditorHistory('Auto subtitles generated from video audio');
+            if (window.triggerAutoSave) window.triggerAutoSave();
+            alert(`${cues.length}টি বাংলা সাবটাইটেল তৈরি হয়েছে।`);
+        } catch (error) {
+            console.error('Auto subtitle error:', error);
+            alert(`অটো সাবটাইটেল তৈরি করা যায়নি: ${error.message}`);
+        } finally {
+            generateSubtitleBtn.disabled = false;
+            generateSubtitleBtn.innerHTML = originalLabel;
         }
     }
 
@@ -3547,6 +3586,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (bgMusicDuckingToggle) {
             bgMusicDuckingToggle.checked = state.bgMusicDuckingEnabled;
         }
+        // Keep the original-audio switch synchronized after project restore.
+        // Otherwise a saved mute can be active while the visible switch looks off.
+        if (bgMusicMuteOriginalToggle) {
+            bgMusicMuteOriginalToggle.checked = !!state.bgMusicMuteOriginal;
+        }
         if (state.voiceoverRecorded) {
             if (voiceoverPreviewBox) voiceoverPreviewBox.style.display = 'block';
             if (voiceoverVolumeContainer) voiceoverVolumeContainer.style.display = 'block';
@@ -4063,18 +4107,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 });
 
-                if (speechActive) {
-                    bgMusicGains.forEach(({ gainNode, track }) => {
-                        const fullLevel = getBgMusicTrackVolume(track);
-                        const duckedLevel = fullLevel * 0.25; // DUCK_DEPTH
-                        gainNode.gain.setValueAtTime(duckedLevel, t);
-                    });
-                } else {
-                    bgMusicGains.forEach(({ gainNode, track }) => {
-                        const fullLevel = getBgMusicTrackVolume(track);
-                        gainNode.gain.setValueAtTime(fullLevel, t);
-                    });
-                }
+                bgMusicGains.forEach(({ gainNode, track, windowStart, windowEnd }) => {
+                    if (t < windowStart || t >= windowEnd) return;
+                    const fullLevel = getBgMusicTrackVolume(track);
+                    const targetLevel = speechActive ? fullLevel * 0.25 : fullLevel;
+                    // Smooth 50ms automation so the mix cannot pump/click.
+                    gainNode.gain.setTargetAtTime(targetLevel, t, speechActive ? 0.06 : 0.22);
+                });
             }
         }
 

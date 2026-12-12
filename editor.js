@@ -2539,7 +2539,18 @@ document.addEventListener('DOMContentLoaded', () => {
         tickerEnableToggle.addEventListener('change', (e) => {
             state.tickerEnabled = e.target.checked;
             tickerInputsContainer.style.display = state.tickerEnabled ? 'block' : 'none';
+            // A newly enabled ticker used to be invisible because its text
+            // starts just outside the right canvas edge. Give it a useful,
+            // editable default so both preview and export immediately prove
+            // that the feature is active.
+            if (state.tickerEnabled && !(state.tickerText || '').trim()) {
+                state.tickerText = 'GDS Training Hub • Professional Aviation & Travel Training';
+                state.tickerLabel = state.tickerLabel || 'UPDATE';
+                if (tickerTextInput) tickerTextInput.value = state.tickerText;
+                if (tickerLabelInput) tickerLabelInput.value = state.tickerLabel;
+            }
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2547,6 +2558,7 @@ document.addEventListener('DOMContentLoaded', () => {
         tickerTextInput.addEventListener('input', (e) => {
             state.tickerText = e.target.value;
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2554,6 +2566,7 @@ document.addEventListener('DOMContentLoaded', () => {
         tickerLabelInput.addEventListener('input', (e) => {
             state.tickerLabel = e.target.value;
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2561,6 +2574,7 @@ document.addEventListener('DOMContentLoaded', () => {
         tickerPositionSelect.addEventListener('change', (e) => {
             state.tickerPosition = e.target.value;
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2619,6 +2633,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerSpeed = parseInt(e.target.value);
             tickerSpeedVal.innerText = state.tickerSpeed;
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2627,6 +2642,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerFontSize = parseInt(e.target.value);
             tickerFontSizeVal.innerText = state.tickerFontSize + 'px';
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2635,6 +2651,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerTextColor = e.target.value;
             tickerTextColorVal.innerText = e.target.value.toUpperCase();
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2643,6 +2660,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerBgColor = e.target.value;
             tickerBgColorVal.innerText = e.target.value.toUpperCase();
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -2651,6 +2669,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.tickerHeightPercent = parseInt(e.target.value);
             tickerHeightVal.innerText = state.tickerHeightPercent + '%';
             drawFrame();
+            if (typeof window.triggerAutoSave === 'function') window.triggerAutoSave();
         });
     }
 
@@ -4653,8 +4672,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const hasIntro = state.clips.some(c => /intro/i.test(c.name || ''));
         const hasOutro = state.clips.some(c => /outro/i.test(c.name || ''));
+        // Projects created before the CTA outro used the old file with two
+        // empty YouTube end-screen placeholders. Upgrade only that built-in
+        // clip; a user-uploaded/custom outro is never replaced.
+        const legacyOutroIndex = state.clips.findIndex(c =>
+            c.filePath === 'assets/branding/outro.mp4' || c.name === 'Outro (GDS Training Hub)'
+        );
+        const needsOutroUpgrade = legacyOutroIndex !== -1;
 
-        if (hasIntro && hasOutro) {
+        if (hasIntro && hasOutro && !needsOutroUpgrade) {
             if (options.showToastNotice && typeof showToast === 'function') {
                 showToast('ইন্ট্রো এবং আউট্রো ইতিমধ্যে টাইমলাইনে যোগ করা আছে!', 'info');
             }
@@ -4698,10 +4724,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 state.clips.unshift(introClip);
             }
 
-            // 2. Attach Outro if missing
-            if (!hasOutro) {
-                const outroBlob = await fetch('/assets/branding/outro.mp4').then(r => {
-                    if (!r.ok) throw new Error('Outro video not found in /assets/branding/outro.mp4');
+            // 2. Attach the CTA outro if missing, or replace only the legacy
+            // built-in one so existing projects no longer retain empty boxes.
+            if (!hasOutro || needsOutroUpgrade) {
+                const outroBlob = await fetch('/assets/branding/outro-cta.mp4').then(r => {
+                    if (!r.ok) throw new Error('Outro video not found in /assets/branding/outro-cta.mp4');
                     return r.blob();
                 });
                 const outroFile = new File([outroBlob], 'Outro (GDS Training Hub).mp4', { type: 'video/mp4' });
@@ -4718,7 +4745,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const outroClip = {
                     id: Date.now() + 2,
                     file: outroFile,
-                    filePath: 'assets/branding/outro.mp4',
+                    filePath: 'assets/branding/outro-cta.mp4',
                     url: outroUrl,
                     name: 'Outro (GDS Training Hub)',
                     duration: probeOutro.duration || 15.0,
@@ -4731,7 +4758,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     videoWidth: probeOutro.videoWidth || 1920,
                     videoHeight: probeOutro.videoHeight || 1080
                 };
-                state.clips.push(outroClip);
+                if (needsOutroUpgrade) state.clips.splice(legacyOutroIndex, 1, outroClip);
+                else state.clips.push(outroClip);
             }
 
             // Recalculate total duration
@@ -11254,7 +11282,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 // ticker position even though output frames continue advancing.
                 const elapsed = Math.max(0, tickerTimelineTime - tickerStartTime);
                 const offset = (elapsed * speed) % cycleW;
-                let x = canvasW - offset;
+                // Keep part of the first headline visible at t=0. Previously
+                // it began fully off-canvas, making a paused preview look like
+                // the ticker was broken for several seconds.
+                let x = canvasW - Math.min(textW - 1, Math.max(24, canvasW * 0.22)) - offset;
                 while (x + textW > labelW) {
                     if (x < canvasW) {
                         state.ctx.fillText(state.tickerText, x, tickerY + tickerH / 2);
@@ -25601,6 +25632,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     noiseGateThreshold: state.noiseGateThreshold,
                     isAiDenoiseActive: state.isAiDenoiseActive,
                     bgMusicDuckingEnabled: state.bgMusicDuckingEnabled,
+                    bgMusicMuteOriginal: state.bgMusicMuteOriginal,
                     bannerStyle: state.bannerStyle,
                     headerText: state.headerText,
                     footerText: state.footerText,
@@ -26490,6 +26522,7 @@ document.addEventListener('DOMContentLoaded', () => {
         state.bgMusicTracks = [];
         state.selectedBgMusicTrackId = null;
         state.bgMusicDuckingEnabled = true;
+        state.bgMusicMuteOriginal = false;
         // Multi-Track Timeline (Phase 11 step 4 fix): without this, extra
         // tracks from a previous project silently carried over into a new
         // project / project switch, since nothing else here touched them.
@@ -26955,6 +26988,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     noiseGateThreshold: state.noiseGateThreshold,
                     isAiDenoiseActive: state.isAiDenoiseActive,
                     bgMusicDuckingEnabled: state.bgMusicDuckingEnabled,
+                    bgMusicMuteOriginal: state.bgMusicMuteOriginal,
                     bannerStyle: state.bannerStyle,
                     headerText: state.headerText,
                     footerText: state.footerText,
