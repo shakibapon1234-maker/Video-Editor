@@ -2069,7 +2069,15 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
 
                 const encoding = getFfmpegEncodingOptions(quality || '1080p', false, true);
 
+                // Hundreds of subtitle cues create a filter graph longer than
+                // Windows' CreateProcess command-line limit, which crashes
+                // Fast Render with "spawn ENAMETOOLONG".  Give FFmpeg the
+                // graph in a temporary script instead of passing it inline.
+                const filterScriptPath = path.join(tempDir, 'render-filtergraph.txt');
+                fs.writeFileSync(filterScriptPath, `${filterParts.join(';\n')}\n`, 'utf8');
+
                 const outputOptions = [
+                    '-filter_complex_script', filterScriptPath,
                     '-map', finalVideoLabel,
                     '-map', '[aout]',
                     ...encoding.audioOptions,
@@ -2086,7 +2094,6 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                 }
 
                 cmd
-                    .complexFilter(filterParts)
                     .outputOptions(outputOptions)
                     .output(compiledPath)
                     .on('progress', (prog) => {
