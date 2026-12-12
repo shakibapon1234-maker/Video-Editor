@@ -1311,6 +1311,8 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
             blurRegions,
             duckIntervals,
             textOverlays,
+            subtitles,
+            subtitleStyle,
             newsTicker,
             extraTracks: extraTracksReq,
             filename: reqFilename,
@@ -1824,6 +1826,36 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     const nextTLabel = `[txt_${toi}]`;
                     filterParts.push(`${finalVideoLabel}${drawtextFilter}${nextTLabel}`);
                     finalVideoLabel = nextTLabel;
+                }
+
+                // Ultra-Fast: Timestamped subtitles.  Each cue is rendered by
+                // FFmpeg itself, so fast/direct export keeps captions instead
+                // of requiring the slow canvas renderer.
+                const subtitleList = Array.isArray(subtitles) ? subtitles : [];
+                const subtitleCfg = subtitleStyle && typeof subtitleStyle === 'object' ? subtitleStyle : {};
+                const subtitleFontSize = Math.max(18, Math.round((Number(subtitleCfg.fontSizePct) || 0.045) * targetH));
+                const subtitleColor = /^#[0-9a-f]{6}$/i.test(String(subtitleCfg.color || ''))
+                    ? `0x${String(subtitleCfg.color).slice(1)}` : '0xFFFFFF';
+                const subtitleOutline = /^#[0-9a-f]{6}$/i.test(String(subtitleCfg.outlineColor || ''))
+                    ? `0x${String(subtitleCfg.outlineColor).slice(1)}` : '0x000000';
+                const subtitleBorder = Math.max(1, Math.min(8, Number(subtitleCfg.outlineWidth) || 3));
+                const subtitlePosition = subtitleCfg.position === 'top' ? 0.14 : (subtitleCfg.position === 'middle' ? 0.52 : 0.84);
+                const subtitleFontPath = bengaliBoldFont || bengaliRegularFont;
+                const subtitleFontOption = subtitleFontPath
+                    ? `:fontfile='${subtitleFontPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'`
+                    : `:font='Arial'`;
+                const escapeSubtitlePath = (filePath) => filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+                for (let si = 0; si < subtitleList.length; si++) {
+                    const cue = subtitleList[si];
+                    if (!cue || !String(cue.text || '').trim()) continue;
+                    const cueStart = Math.max(0, Number(cue.startSec) || 0);
+                    const cueEnd = Math.max(cueStart + 0.1, Number(cue.endSec) || cueStart + 3);
+                    const cuePath = path.join(tempDir, `subtitle-${si}.txt`);
+                    fs.writeFileSync(cuePath, String(cue.text).replace(/[\r\n]+/g, ' '), 'utf8');
+                    const subtitleFilter = `drawtext=textfile='${escapeSubtitlePath(cuePath)}'${subtitleFontOption}:fontsize=${subtitleFontSize}:fontcolor=${subtitleColor}:borderw=${subtitleBorder}:bordercolor=${subtitleOutline}:text_shaping=1:x=(w-tw)/2:y=h*${subtitlePosition.toFixed(3)}-th/2:enable='between(t,${cueStart.toFixed(3)},${cueEnd.toFixed(3)})'`;
+                    const nextSubtitleLabel = `[sub_${si}]`;
+                    filterParts.push(`${finalVideoLabel}${subtitleFilter}${nextSubtitleLabel}`);
+                    finalVideoLabel = nextSubtitleLabel;
                 }
 
                 const tickerSpriteInputPaths = [];

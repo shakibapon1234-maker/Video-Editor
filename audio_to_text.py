@@ -164,6 +164,7 @@ def convert_with_google(file_path, language='bn'):
 
         import speech_recognition as sr
         from pydub import AudioSegment
+        from pydub.silence import detect_nonsilent
         if os.path.exists(ffmpeg_bin):
             AudioSegment.converter = ffmpeg_bin
 
@@ -188,6 +189,20 @@ def convert_with_google(file_path, language='bn'):
             start_sec = ((idx - 1) * chunk_length_ms) / 1000.0
             end_sec = min((idx * chunk_length_ms) / 1000.0, duration_sec)
 
+            # Google returns text for a whole 12-second request but does not
+            # return word timestamps.  Find the audible window inside that
+            # request so an opening silent intro does not display the first
+            # spoken sentence at 00:00:00.
+            cue_start_sec, cue_end_sec = start_sec, end_sec
+            if chunk.dBFS != float('-inf'):
+                threshold = max(-45.0, chunk.dBFS - 18.0)
+                audible_ranges = detect_nonsilent(
+                    chunk, min_silence_len=350, silence_thresh=threshold, seek_step=10
+                )
+                if audible_ranges:
+                    cue_start_sec = start_sec + audible_ranges[0][0] / 1000.0
+                    cue_end_sec = start_sec + audible_ranges[-1][1] / 1000.0
+
             with sr.AudioFile(chunk_file) as source:
                 audio_data = r.record(source)
                 try:
@@ -195,7 +210,7 @@ def convert_with_google(file_path, language='bn'):
                     if text.strip():
                         clean_text = text.strip()
                         full_text.append(clean_text)
-                        srt_entries.append((len(srt_entries) + 1, start_sec, end_sec, clean_text))
+                        srt_entries.append((len(srt_entries) + 1, cue_start_sec, cue_end_sec, clean_text))
                         preview = clean_text[:65] + ("..." if len(clean_text) > 65 else "")
                         safe_print(f"  [{idx:02d}/{total_chunks:02d}] ✓ {preview}")
                 except sr.UnknownValueError:

@@ -437,14 +437,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const hasSubtitles = Array.isArray(state.subtitles) && state.subtitles.length > 0;
 
         // B-Roll images & GIFs are 100% supported via FFmpeg extraTracks overlay pipeline!
-        const hasComplexOverlays = complexTextCount > 0 || hasSymbolOverlays || hasShapeOverlays || hasSubtitles || complexBrollCount > 0;
+        // Timestamped subtitles are supported by the Direct FFmpeg renderer.
+        const hasComplexOverlays = complexTextCount > 0 || hasSymbolOverlays || hasShapeOverlays || complexBrollCount > 0;
 
         if (hasComplexOverlays) {
             let msg = "⚠️ আপনার ভিডিওতে এমন কিছু বিশেষ উপাদান আছে যা ⚡ Ultra-Fast-এ ১০০% হুবহু আসবে না:\n\n";
             if (complexTextCount > 0) msg += `❌ ${complexTextCount}টি বিশেষ এনিমেটেড/গ্রেডিয়েন্ট টেক্সট (Ultra-Fast-এ সাধারণ স্থির লেখা হিসেবে আসবে)\n`;
             if (hasSymbolOverlays) msg += "❌ Symbol / Sticker (স্টিকার)\n";
             if (hasShapeOverlays) msg += "❌ Shape Overlay (যেমন: উড়ন্ত প্লেন বা ব্যাজ শেইপ)\n";
-            if (hasSubtitles) msg += "❌ Subtitles (সাবটাইটেল ট্র্যাক)\n";
             if (complexBrollCount > 0) msg += `❌ ${complexBrollCount}টি বিশেষ ফ্রেম/সুইং এনিমেশনের B-roll (Ultra-Fast-এ স্থির ছবি হিসেবে আসবে)\n`;
 
             msg += "\n----------------------------------------\n";
@@ -1104,6 +1104,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     blurRegions: blurRegionsPayload,
                     duckIntervals,
                     textOverlays: textOverlaysPayload,
+                    subtitles: state.subtitlesEnabled ? (state.subtitles || []) : [],
+                    subtitleStyle: state.subtitleStyle || {},
                     extraTracks: extraTracksPayload,
                     newsTicker: newsTickerPayload,
                     totalDuration,
