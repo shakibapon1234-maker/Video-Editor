@@ -1828,33 +1828,53 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     finalVideoLabel = nextTLabel;
                 }
 
-                // Ultra-Fast: Timestamped subtitles.  Each cue is rendered by
-                // FFmpeg itself, so fast/direct export keeps captions instead
-                // of requiring the slow canvas renderer.
+                // Ultra-Fast: Timestamped subtitles.  Use libass rather than
+                // drawtext: libass uses HarfBuzz for Bengali conjuncts/car
+                // shaping, matching the browser preview. drawtext can render
+                // each Unicode glyph separately in some Windows builds.
                 const subtitleList = Array.isArray(subtitles) ? subtitles : [];
                 const subtitleCfg = subtitleStyle && typeof subtitleStyle === 'object' ? subtitleStyle : {};
                 const subtitleFontSize = Math.max(18, Math.round((Number(subtitleCfg.fontSizePct) || 0.045) * targetH));
-                const subtitleColor = /^#[0-9a-f]{6}$/i.test(String(subtitleCfg.color || ''))
-                    ? `0x${String(subtitleCfg.color).slice(1)}` : '0xFFFFFF';
-                const subtitleOutline = /^#[0-9a-f]{6}$/i.test(String(subtitleCfg.outlineColor || ''))
-                    ? `0x${String(subtitleCfg.outlineColor).slice(1)}` : '0x000000';
+                const assColor = (hex, fallback) => {
+                    const value = /^#[0-9a-f]{6}$/i.test(String(hex || '')) ? String(hex).slice(1) : fallback;
+                    return `&H00${value.slice(4, 6)}${value.slice(2, 4)}${value.slice(0, 2)}`;
+                };
+                const subtitleColor = assColor(subtitleCfg.color, 'FFFFFF');
+                const subtitleOutline = assColor(subtitleCfg.outlineColor, '000000');
                 const subtitleBorder = Math.max(1, Math.min(8, Number(subtitleCfg.outlineWidth) || 3));
-                const subtitlePosition = subtitleCfg.position === 'top' ? 0.14 : (subtitleCfg.position === 'middle' ? 0.52 : 0.84);
-                const subtitleFontPath = bengaliBoldFont || bengaliRegularFont;
-                const subtitleFontOption = subtitleFontPath
-                    ? `:fontfile='${subtitleFontPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'`
-                    : `:font='Arial'`;
-                const escapeSubtitlePath = (filePath) => filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-                for (let si = 0; si < subtitleList.length; si++) {
-                    const cue = subtitleList[si];
-                    if (!cue || !String(cue.text || '').trim()) continue;
-                    const cueStart = Math.max(0, Number(cue.startSec) || 0);
-                    const cueEnd = Math.max(cueStart + 0.1, Number(cue.endSec) || cueStart + 3);
-                    const cuePath = path.join(tempDir, `subtitle-${si}.txt`);
-                    fs.writeFileSync(cuePath, String(cue.text).replace(/[\r\n]+/g, ' '), 'utf8');
-                    const subtitleFilter = `drawtext=textfile='${escapeSubtitlePath(cuePath)}'${subtitleFontOption}:fontsize=${subtitleFontSize}:fontcolor=${subtitleColor}:borderw=${subtitleBorder}:bordercolor=${subtitleOutline}:text_shaping=1:x=(w-tw)/2:y=h*${subtitlePosition.toFixed(3)}-th/2:enable='between(t,${cueStart.toFixed(3)},${cueEnd.toFixed(3)})'`;
-                    const nextSubtitleLabel = `[sub_${si}]`;
-                    filterParts.push(`${finalVideoLabel}${subtitleFilter}${nextSubtitleLabel}`);
+                const subtitleAlignment = subtitleCfg.position === 'top' ? 8 : (subtitleCfg.position === 'middle' ? 5 : 2);
+                const assTimestamp = seconds => {
+                    const cs = Math.max(0, Math.round(seconds * 100));
+                    const h = Math.floor(cs / 360000);
+                    const m = Math.floor((cs % 360000) / 6000);
+                    const s = Math.floor((cs % 6000) / 100);
+                    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+                };
+                const assEscape = text => String(text || '')
+                    .replace(/\\/g, '\\\\')
+                    .replace(/[{}]/g, '')
+                    .replace(/[\r\n]+/g, '\\N');
+                const validSubtitleCues = subtitleList.filter(cue => cue && String(cue.text || '').trim());
+                if (validSubtitleCues.length) {
+                    const assLines = [
+                        '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${targetW}`, `PlayResY: ${targetH}`,
+                        '', '[V4+ Styles]',
+                        'Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
+                        `Style: Bengali,Nirmala UI,${subtitleFontSize},${subtitleColor},${subtitleColor},${subtitleOutline},&H80000000,1,0,0,0,100,100,0,0,1,${subtitleBorder},0,${subtitleAlignment},48,48,${Math.round(targetH * 0.08)},1`,
+                        '', '[Events]', 'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text'
+                    ];
+                    validSubtitleCues.forEach(cue => {
+                        const cueStart = Math.max(0, Number(cue.startSec) || 0);
+                        const cueEnd = Math.max(cueStart + 0.1, Number(cue.endSec) || cueStart + 3);
+                        assLines.push(`Dialogue: 0,${assTimestamp(cueStart)},${assTimestamp(cueEnd)},Bengali,,0,0,0,,${assEscape(cue.text)}`);
+                    });
+                    const subtitleAssPath = path.join(tempDir, 'subtitles.ass');
+                    fs.writeFileSync(subtitleAssPath, `\ufeff${assLines.join('\r\n')}\r\n`, 'utf8');
+                    const assFilterPath = subtitleAssPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+                    const fontDirectory = path.join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'Fonts')
+                        .replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+                    const nextSubtitleLabel = '[subtitles_ass]';
+                    filterParts.push(`${finalVideoLabel}ass=filename='${assFilterPath}':fontsdir='${fontDirectory}'${nextSubtitleLabel}`);
                     finalVideoLabel = nextSubtitleLabel;
                 }
 
