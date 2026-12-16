@@ -3528,10 +3528,18 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     if (subtitleHighlightToggle) {
-        subtitleHighlightToggle.addEventListener('change', (e) => {
-            state.subtitleStyle.highlightEnabled = e.target.checked;
+        // Keep the setting and the visible switch together.  In particular,
+        // older restored projects can have a stale subtitleStyle object while
+        // the switch has already been updated by the UI.
+        const applyWordHighlightSetting = (e) => {
+            state.subtitleStyle = state.subtitleStyle || {};
+            state.subtitleStyle.highlightEnabled = !!e.target.checked;
             if (window.drawEditorFrame) window.drawEditorFrame();
-        });
+            if (window.triggerAutoSave) window.triggerAutoSave();
+        };
+        subtitleHighlightToggle.addEventListener('change', applyWordHighlightSetting);
+        // `input` fires immediately for pointer and touch switch changes.
+        subtitleHighlightToggle.addEventListener('input', applyWordHighlightSetting);
     }
     if (subtitleLineHighlightColor) {
         subtitleLineHighlightColor.addEventListener('input', (e) => {

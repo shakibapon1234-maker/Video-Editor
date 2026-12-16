@@ -12600,7 +12600,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 const words = activeSub.text.split(/\s+/).filter(Boolean);
                 const span = Math.max(0.001, activeSub.endSec - activeSub.startSec);
                 const progress = Math.min(1, Math.max(0, (subTimelineTime - activeSub.startSec) / span));
-                const highlightEnabled = !!st.highlightEnabled && words.length > 1;
+                // The control is the source of truth while the editor is open.
+                // This avoids a restored/stale subtitleStyle value leaving the
+                // switch visibly on but the canvas caption entirely white.
+                const highlightToggle = document.getElementById('subtitle-highlight-toggle');
+                const highlightRequested = highlightToggle
+                    ? !!highlightToggle.checked
+                    : !!st.highlightEnabled;
+                const highlightEnabled = highlightRequested && words.length > 1;
                 const activeWordIndex = Math.min(words.length - 1, Math.floor(progress * words.length));
 
                 // Greedy word-wrap into lines bounded by maxWidth.
