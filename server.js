@@ -1841,6 +1841,7 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                 };
                 const subtitleColor = assColor(subtitleCfg.color, 'FFFFFF');
                 const subtitleHighlightColor = assColor(subtitleCfg.highlightColor, 'FFE600');
+                const subtitleLineHighlightColor = assColor(subtitleCfg.lineHighlightColor, 'FFE600');
                 const wordHighlightEnabled = !!subtitleCfg.highlightEnabled;
                 const subtitleOutline = assColor(subtitleCfg.outlineColor, '000000');
                 const subtitleBorder = Math.max(1, Math.min(8, Number(subtitleCfg.outlineWidth) || 3));
@@ -1883,7 +1884,10 @@ app.post('/api/fast-direct-render', express.json({ limit: '2048mb' }), async (re
                     validSubtitleCues.forEach(cue => {
                         const cueStart = Math.max(0, Number(cue.startSec) || 0);
                         const cueEnd = Math.max(cueStart + 0.1, Number(cue.endSec) || cueStart + 3);
-                        assLines.push(`Dialogue: 0,${assTimestamp(cueStart)},${assTimestamp(cueEnd)},Bengali,,0,0,0,,${assKaraokeText(cue.text, cueStart, cueEnd)}`);
+                        const lineColorOverride = cue.lineHighlight
+                            ? `{\\c${subtitleLineHighlightColor}}`
+                            : '';
+                        assLines.push(`Dialogue: 0,${assTimestamp(cueStart)},${assTimestamp(cueEnd)},Bengali,,0,0,0,,${lineColorOverride}${assKaraokeText(cue.text, cueStart, cueEnd)}`);
                     });
                     const subtitleAssPath = path.join(tempDir, 'subtitles.ass');
                     fs.writeFileSync(subtitleAssPath, `\ufeff${assLines.join('\r\n')}\r\n`, 'utf8');

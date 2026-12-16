@@ -41,6 +41,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (state.clips) state.clips.forEach(ensureClipDefaults);
     }
 
+    function applyPitchPreservingRate(video, rate) {
+        if (!video) return;
+        try { video.preservesPitch = true; } catch (_) {}
+        try { video.webkitPreservesPitch = true; } catch (_) {}
+        try { video.mozPreservesPitch = true; } catch (_) {}
+        const safeRate = clampClipSpeed(rate);
+        if (Math.abs((Number(video.playbackRate) || 1) - safeRate) > 0.001) {
+            video.playbackRate = safeRate;
+        }
+    }
+    window.applyPitchPreservingRate = applyPitchPreservingRate;
+
     function getClipPlayDuration(clip) {
         ensureClipDefaults(clip);
         return getClipOutputDuration(clip);
@@ -1091,6 +1103,208 @@ document.addEventListener('DOMContentLoaded', () => {
         clipSpeedSlider.addEventListener('change', () => recordEditorHistory('Clip speed changed'));
     }
 
+    const normalizeAllClipsSpeedBtn = document.getElementById('normalize-all-clips-speed-btn');
+    const normalizeAllClipsSpeedStatus = document.getElementById('normalize-all-clips-speed-status');
+    const normalizeTargetWpmInput = document.getElementById('normalize-target-wpm');
+    const normalizeTargetWpmSlider = document.getElementById('normalize-target-wpm-slider');
+    const normalizeAllClipsSpeedBtnLabel = document.getElementById('normalize-all-clips-speed-btn-label');
+
+    if (normalizeTargetWpmInput && normalizeTargetWpmSlider) {
+        const syncNormalizeWpmButtonLabel = () => {
+            if (!normalizeAllClipsSpeedBtnLabel) return;
+            const wpm = Math.max(50, Math.min(300, parseFloat(normalizeTargetWpmInput.value) || 130));
+            normalizeAllClipsSpeedBtnLabel.textContent = `${wpm} WPM-এ গড় টেম্পো নর্মালাইজ করুন`;
+        };
+        normalizeTargetWpmInput.addEventListener('input', () => {
+            if (normalizeTargetWpmInput.value === '') return;
+            const wpm = Math.max(50, Math.min(300, parseFloat(normalizeTargetWpmInput.value) || 130));
+            normalizeTargetWpmSlider.value = String(wpm);
+            syncNormalizeWpmButtonLabel();
+        });
+        normalizeTargetWpmInput.addEventListener('change', () => {
+            const wpm = Math.max(50, Math.min(300, parseFloat(normalizeTargetWpmInput.value) || 130));
+            normalizeTargetWpmInput.value = String(wpm);
+            normalizeTargetWpmSlider.value = String(wpm);
+            syncNormalizeWpmButtonLabel();
+        });
+        normalizeTargetWpmSlider.addEventListener('input', () => {
+            normalizeTargetWpmInput.value = normalizeTargetWpmSlider.value;
+            syncNormalizeWpmButtonLabel();
+        });
+    }
+
+    if (normalizeAllClipsSpeedBtn) {
+        normalizeAllClipsSpeedBtn.addEventListener('click', () => {
+            ensureAllClips();
+            const subtitles = Array.isArray(state.subtitles) ? state.subtitles : [];
+            const videoClips = (state.clips || []).filter(clip => {
+                if (!clip || clip.type === 'image') return false;
+                return Math.max(0, (clip.end || 0) - (clip.start || 0)) > 0.01;
+            });
+
+            if (videoClips.length === 0) {
+                if (normalizeAllClipsSpeedStatus) {
+                    normalizeAllClipsSpeedStatus.style.display = 'block';
+                    normalizeAllClipsSpeedStatus.style.color = '#fca5a5';
+                    normalizeAllClipsSpeedStatus.textContent = 'Normalization করার জন্য একটি ভিডিও ক্লিপ প্রয়োজন।';
+                }
+                return;
+            }
+
+            const spokenCues = subtitles
+                .map(cue => ({
+                    ...cue,
+                    startSec: Number(cue._sourceStartSec ?? cue.startSec) || 0,
+                    endSec: Number(cue._sourceEndSec ?? cue.endSec) || 0,
+                    text: String(cue.text || '').trim()
+                }))
+                .filter(cue => cue.endSec > cue.startSec + 0.05 && cue.text);
+
+            if (spokenCues.length === 0) {
+                if (normalizeAllClipsSpeedStatus) {
+                    normalizeAllClipsSpeedStatus.style.display = 'block';
+                    normalizeAllClipsSpeedStatus.style.color = '#fca5a5';
+                    normalizeAllClipsSpeedStatus.textContent =
+                        'প্রথমে Auto Subtitle বা Import SRT/VTT করুন। ট্রান্সক্রিপ্ট ছাড়া WPM স্বয়ংক্রিয়ভাবে হিসাব করা যায় না।';
+                }
+                return;
+            }
+
+            const countWords = text =>
+                String(text)
+                    .replace(/[^\p{L}\p{N}'’_-]+/gu, ' ')
+                    .trim()
+                    .split(/\s+/)
+                    .filter(Boolean).length;
+
+            const totalWords = spokenCues.reduce((sum, cue) => sum + countWords(cue.text), 0);
+            const cueIntervals = spokenCues
+                .map(cue => [Math.max(0, cue.startSec), Math.max(cue.startSec + 0.05, cue.endSec)])
+                .sort((a, b) => a[0] - b[0]);
+            let totalSpeechDuration = 0;
+            if (cueIntervals.length > 0) {
+                let unionStart = cueIntervals[0][0];
+                let unionEnd = cueIntervals[0][1];
+                for (let i = 1; i < cueIntervals.length; i++) {
+                    if (cueIntervals[i][0] <= unionEnd) {
+                        unionEnd = Math.max(unionEnd, cueIntervals[i][1]);
+                    } else {
+                        totalSpeechDuration += unionEnd - unionStart;
+                        unionStart = cueIntervals[i][0];
+                        unionEnd = cueIntervals[i][1];
+                    }
+                }
+                totalSpeechDuration += unionEnd - unionStart;
+            }
+            const transcriptAverageWpm = totalSpeechDuration > 0
+                ? (totalWords * 60) / totalSpeechDuration
+                : 130;
+
+            const targetWpm = Math.max(50, Math.min(300,
+                parseFloat(normalizeTargetWpmInput ? normalizeTargetWpmInput.value : 130) ||
+                transcriptAverageWpm
+            ));
+            const normalizedTargetWpm = normalizeTargetWpmInput
+                ? (normalizeTargetWpmInput.value = String(Math.round(targetWpm)))
+                : targetWpm;
+
+            let rangeCountAdjusted = 0;
+            let slowestAppliedSpeed = 4;
+            let fastestAppliedSpeed = 0.5;
+            videoClips.forEach((clip, clipIndex) => {
+                const clipStart = clip.start || 0;
+                const clipEnd = clip.end || clipStart;
+                const clipCues = spokenCues.filter(cue =>
+                    cue.endSec > clipStart && cue.startSec < clipEnd
+                );
+
+                clip.speed = 1;
+                clip.speedRamp = { enabled: false, segments: [1, 1, 1] };
+                clip.speedRanges = [];
+
+                if (clipCues.length === 0) return;
+
+                clipCues.forEach(cue => {
+                    const overlapStart = Math.max(clipStart, cue.startSec);
+                    const overlapEnd = Math.min(clipEnd, cue.endSec);
+                    const overlapDuration = Math.max(0.05, overlapEnd - overlapStart);
+                    const fullDuration = Math.max(0.05, cue.endSec - cue.startSec);
+                    const cueWords = countWords(cue.text);
+                    const clippedWords = cueWords * (overlapDuration / fullDuration);
+                    const sourceWpm = (clippedWords * 60) / overlapDuration;
+                    if (sourceWpm <= 0 || overlapDuration < 0.05) return;
+
+                    // Target WPM / source WPM gives the exact playback factor:
+                    // source 216 WPM at target 275 WPM needs 275/216 = 1.27x.
+                    const speed = clampClipSpeed(targetWpm / sourceWpm);
+                    if (Math.abs(speed - 1) < 0.01) return;
+                    clip.speedRanges.push({
+                        id: 'wpm_' + Date.now() + '_' + clipIndex + '_' + rangeCountAdjusted++,
+                        start: overlapStart,
+                        end: overlapEnd,
+                        speed: Math.round(speed * 100) / 100
+                    });
+                    slowestAppliedSpeed = Math.min(slowestAppliedSpeed, speed);
+                    fastestAppliedSpeed = Math.max(fastestAppliedSpeed, speed);
+                });
+            });
+
+            const remapSubtitleTrack = track => {
+                if (!Array.isArray(track)) return;
+                track.forEach(cue => {
+                    const sourceStart = Number(cue._sourceStartSec ?? cue.startSec) || 0;
+                    const sourceEnd = Number(cue._sourceEndSec ?? cue.endSec) || sourceStart;
+                    cue._sourceStartSec = sourceStart;
+                    cue._sourceEndSec = sourceEnd;
+                    let mappedStart = sourceStart;
+                    let mappedEnd = sourceEnd;
+
+                    for (let i = 0; i < (state.clips || []).length; i++) {
+                        const clip = state.clips[i];
+                        if (!clip || clip.type === 'image') continue;
+                        const clipStart = clip.start || 0;
+                        const clipEnd = clip.end || clipStart;
+                        if (sourceStart >= clipStart && sourceStart < clipEnd) {
+                            const timelineBase = getTimelineOffsetBeforeClip(i);
+                            mappedStart = timelineBase +
+                                getClipOutputElapsedForSourceTime(clip, sourceStart);
+                        }
+                        if (sourceEnd > clipStart && sourceEnd <= clipEnd) {
+                            const timelineBase = getTimelineOffsetBeforeClip(i);
+                            mappedEnd = timelineBase +
+                                getClipOutputElapsedForSourceTime(clip, sourceEnd);
+                        }
+                    }
+                    cue.startSec = Math.max(0, mappedStart);
+                    cue.endSec = Math.max(cue.startSec + 0.05, mappedEnd);
+                });
+            };
+
+            remapSubtitleTrack(state.subtitles);
+            remapSubtitleTrack(state.translatedSubtitles);
+
+            if (clipSpeedVal) clipSpeedVal.textContent = '1.00x';
+            if (clipSpeedSlider) clipSpeedSlider.value = 1;
+            syncLiveClipPlaybackRate();
+            syncPhase9ClipUI();
+            if (window.renderClipTimeline) window.renderClipTimeline();
+            if (typeof window.renderSubtitleList === 'function') window.renderSubtitleList();
+            if (window.drawEditorFrame) window.drawEditorFrame();
+            if (window.triggerAutoSave) window.triggerAutoSave();
+            recordEditorHistory('Clip tempos normalized by transcript WPM');
+
+            if (normalizeAllClipsSpeedStatus) {
+                normalizeAllClipsSpeedStatus.style.display = 'block';
+                normalizeAllClipsSpeedStatus.style.color = '#86efac';
+                normalizeAllClipsSpeedStatus.textContent =
+                    `ট্রান্সক্রিপ্টের গড়: ${Math.round(transcriptAverageWpm)} WPM; ` +
+                    `${rangeCountAdjusted}টি speech range ` +
+                    `${Math.round(normalizedTargetWpm)} WPM টার্গেটে সেট হয়েছে ` +
+                    `(প্রয়োগিত স্পিড: ${slowestAppliedSpeed.toFixed(2)}x–${fastestAppliedSpeed.toFixed(2)}x)।`;
+            }
+        });
+    }
+
     if (speedRampToggle) {
         speedRampToggle.addEventListener('change', (e) => {
             const clip = getActiveClip();
@@ -1765,7 +1979,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const t = state.video.currentTime != null ? state.video.currentTime : (clip.start || 0);
         const targetSpeed = getClipSpeedAtSourceTime(clip, t);
         if (lastRampSpeedApplied === null || Math.abs(state.video.playbackRate - targetSpeed) > 0.001) {
-            state.video.playbackRate = targetSpeed;
+            applyPitchPreservingRate(state.video, targetSpeed);
             lastRampSpeedApplied = targetSpeed;
         }
     }

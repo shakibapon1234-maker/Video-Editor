@@ -169,6 +169,9 @@ def convert_with_google(file_path, language='bn'):
             AudioSegment.converter = ffmpeg_bin
 
         r = sr.Recognizer()
+        # Prevent one unavailable Google request from blocking the whole
+        # transcription indefinitely.
+        r.operation_timeout = 8
         sound = AudioSegment.from_wav(temp_wav)
 
         # Short requests make subtitle timing useful.  A 12-second request

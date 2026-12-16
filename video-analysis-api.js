@@ -125,50 +125,98 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
 
     function transcribeVideo(session) {
         return new Promise((resolve, reject) => {
-            const scriptPath = path.join(__dirname, 'audio_to_text.py');
-            const proc = cp.spawn('python', [
-                scriptPath,
-                session.inputPath,
-                '--no-ui',
-                '--engine',
-                session.engine,
-                '--language',
-                session.language
-            ], {
-                cwd: __dirname,
-                windowsHide: true,
-                env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
-            });
-            session.processes.add(proc);
+            const runPython = (transcriptionPath) => {
+                const scriptPath = path.join(__dirname, 'audio_to_text.py');
+                const proc = cp.spawn('python', [
+                    scriptPath,
+                    transcriptionPath,
+                    '--no-ui',
+                    '--engine',
+                    session.engine,
+                    '--language',
+                    session.language
+                ], {
+                    cwd: __dirname,
+                    windowsHide: true,
+                    env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+                });
+                session.processes.add(proc);
 
-            let stdout = '';
+                let stdout = '';
+                let stderr = '';
+                let timedOut = false;
+                const timeoutHandle = setTimeout(() => {
+                    timedOut = true;
+                    try { proc.kill('SIGKILL'); } catch (_) {}
+                }, 15 * 60 * 1000);
+                proc.stdout.on('data', chunk => {
+                    stdout = (stdout + chunk.toString()).slice(-20000);
+                });
+                proc.stderr.on('data', chunk => {
+                    stderr = (stderr + chunk.toString()).slice(-6000);
+                });
+                proc.on('error', error => {
+                    clearTimeout(timeoutHandle);
+                    session.processes.delete(proc);
+                    reject(error);
+                });
+                proc.on('close', code => {
+                    clearTimeout(timeoutHandle);
+                    session.processes.delete(proc);
+                    if (timedOut) {
+                        reject(new Error('সাবটাইটেল তৈরি করতে ১৫ মিনিট লিমিট শেষ হয়েছে। ভিডিওটি ছোট অংশে ভাগ করে আবার চেষ্টা করুন।'));
+                        return;
+                    }
+                    const outputBase = transcriptionPath.replace(/\.[^/.]+$/, '');
+                    const transcriptPath = `${outputBase}_audio_transcript.txt`;
+                    const subtitlesPath = `${outputBase}_audio_subtitle.srt`;
+                    const transcript = fs.existsSync(transcriptPath)
+                        ? fs.readFileSync(transcriptPath, 'utf8')
+                        : '';
+                    const subtitles = fs.existsSync(subtitlesPath)
+                        ? fs.readFileSync(subtitlesPath, 'utf8')
+                        : '';
+                    if (code !== 0 && !transcript && !subtitles) {
+                        reject(new Error((stderr || stdout).trim().slice(-1200) || `Python exit code ${code}`));
+                        return;
+                    }
+                    resolve({ transcript, subtitles });
+                });
+            };
+
+            const trimStart = Math.max(0, Number(session.trimStart) || 0);
+            const trimEnd = Math.max(trimStart, Number(session.trimEnd) || 0);
+            if (trimEnd <= trimStart) {
+                runPython(session.inputPath);
+                return;
+            }
+
+            const trimmedPath = path.join(path.dirname(session.inputPath), 'trimmed-speech.wav');
+            const trimDuration = trimEnd - trimStart;
+            const args = [
+                '-y', '-hide_banner', '-loglevel', 'error',
+                '-ss', trimStart.toFixed(3),
+                '-t', trimDuration.toFixed(3),
+                '-i', session.inputPath,
+                '-vn', '-acodec', 'pcm_s16le',
+                '-ar', '16000', '-ac', '1',
+                trimmedPath
+            ];
+            const proc = cp.spawn(ffmpegPath, args, { cwd: __dirname, windowsHide: true });
+            session.processes.add(proc);
             let stderr = '';
-            proc.stdout.on('data', chunk => {
-                stdout = (stdout + chunk.toString()).slice(-20000);
-            });
-            proc.stderr.on('data', chunk => {
-                stderr = (stderr + chunk.toString()).slice(-6000);
-            });
+            proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
             proc.on('error', error => {
                 session.processes.delete(proc);
                 reject(error);
             });
             proc.on('close', code => {
                 session.processes.delete(proc);
-                const outputBase = session.inputPath.replace(/\.[^/.]+$/, '');
-                const transcriptPath = `${outputBase}_audio_transcript.txt`;
-                const subtitlesPath = `${outputBase}_audio_subtitle.srt`;
-                const transcript = fs.existsSync(transcriptPath)
-                    ? fs.readFileSync(transcriptPath, 'utf8')
-                    : '';
-                const subtitles = fs.existsSync(subtitlesPath)
-                    ? fs.readFileSync(subtitlesPath, 'utf8')
-                    : '';
-                if (code !== 0 && !transcript && !subtitles) {
-                    reject(new Error((stderr || stdout).trim().slice(-1200) || `Python exit code ${code}`));
+                if (code !== 0 || !fs.existsSync(trimmedPath)) {
+                    reject(new Error(stderr.trim().slice(-1200) || `FFmpeg subtitle trim exit code ${code}`));
                     return;
                 }
-                resolve({ transcript, subtitles });
+                runPython(trimmedPath);
             });
         });
     }
@@ -191,7 +239,16 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         const dir = path.join(tempDir, id);
         fs.mkdirSync(dir, { recursive: true });
         const inputPath = path.join(dir, `input${ext}`);
-        const session = { inputPath, engine: 'google', language, processes: new Set() };
+        const trimStart = Number(req.query.trimStart || 0);
+        const trimEnd = Number(req.query.trimEnd || 0);
+        const session = {
+            inputPath,
+            engine: 'google',
+            language,
+            trimStart: Number.isFinite(trimStart) ? trimStart : 0,
+            trimEnd: Number.isFinite(trimEnd) ? trimEnd : 0,
+            processes: new Set()
+        };
         try {
             fs.writeFileSync(inputPath, req.body);
             let transcription;

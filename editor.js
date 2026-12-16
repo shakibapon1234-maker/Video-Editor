@@ -1388,6 +1388,11 @@ window.VideoEditor.ctx = window.VideoEditor.canvas.getContext('2d', { willReadFr
 
 document.addEventListener('DOMContentLoaded', () => {
     const state = window.VideoEditor;
+    if (state.video) {
+        try { state.video.preservesPitch = true; } catch (_) {}
+        try { state.video.webkitPreservesPitch = true; } catch (_) {}
+        try { state.video.mozPreservesPitch = true; } catch (_) {}
+    }
     
     // UI Selectors
     const videoInput = document.getElementById('video-input');

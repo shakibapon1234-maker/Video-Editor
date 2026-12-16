@@ -2970,7 +2970,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function generateSubtitlesFromVideo() {
-        const clip = (state.clips || []).find(item => item && item.file && !/intro|outro/i.test(item.name || ''));
+        const clipIndex = (state.clips || []).findIndex(item =>
+            item && item.file && item.type !== 'image' && !/intro|outro/i.test(item.name || '')
+        );
+        const clip = clipIndex >= 0 ? state.clips[clipIndex] : null;
         if (!clip) {
             alert('আগে একটি মূল ভিডিও ক্লিপ যোগ করুন।');
             return;
@@ -2978,31 +2981,93 @@ document.addEventListener('DOMContentLoaded', () => {
         const originalLabel = generateSubtitleBtn.innerHTML;
         generateSubtitleBtn.disabled = true;
         generateSubtitleBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> অডিও থেকে সাবটাইটেল তৈরি হচ্ছে…';
+        const startedAt = Date.now();
+        const elapsedTimer = setInterval(() => {
+            const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+            const minutes = Math.floor(elapsedSeconds / 60);
+            const seconds = String(elapsedSeconds % 60).padStart(2, '0');
+            generateSubtitleBtn.innerHTML =
+                `<i class="fa-solid fa-spinner fa-spin"></i> সাবটাইটেল তৈরি হচ্ছে… ${minutes}:${seconds}`;
+        }, 1000);
+        const abortController = new AbortController();
+        const browserTimeout = setTimeout(() => abortController.abort(), 20 * 60 * 1000);
         try {
-            const response = await fetch(`/api/auto-subtitle?filename=${encodeURIComponent(clip.name || 'video.mp4')}&language=bn`, {
+            const clipSourceStart = Math.max(0, Number(clip.start) || 0);
+            const clipSourceEnd = Math.max(
+                clipSourceStart,
+                Number(clip.end) || Number(clip.duration) || clipSourceStart
+            );
+            const subtitleApiUrl =
+                `/api/auto-subtitle?filename=${encodeURIComponent(clip.name || 'video.mp4')}` +
+                `&language=bn&trimStart=${clipSourceStart.toFixed(3)}&trimEnd=${clipSourceEnd.toFixed(3)}`;
+            const response = await fetch(subtitleApiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/octet-stream' },
-                body: clip.file
+                body: clip.file,
+                signal: abortController.signal
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'সাবটাইটেল তৈরি করা যায়নি।');
             const cues = parseAutoSubtitleSrt(data.subtitles);
             if (!cues.length) throw new Error('কোনো timestamp-সহ বক্তব্য পাওয়া যায়নি।');
-            state.subtitles = cues.map((cue, index) => ({
-                id: Date.now() + index + Math.random(), text: cue.text,
-                startSec: cue.startSec, endSec: Math.max(cue.startSec + 0.35, cue.endSec)
-            }));
+            const timelineOffsetBeforeClip = (typeof window.phase9GetTimelineOffsetBeforeClip === 'function')
+                ? window.phase9GetTimelineOffsetBeforeClip(clipIndex)
+                : (state.clips || []).slice(0, clipIndex).reduce((sum, prior) =>
+                    sum + (window.getClipOutputDuration
+                        ? window.getClipOutputDuration(prior)
+                        : Math.max(0, ((prior.end || 0) - (prior.start || 0)) / Math.max(0.25, Number(prior.speed) || 1))),
+                0);
+            const hasIntroClipBeforeMain = (state.clips || []).slice(0, clipIndex).some(prior =>
+                /intro/i.test(prior.name || '')
+            );
+            const introTemplateOffset = state.introEnabled && !hasIntroClipBeforeMain
+                ? Math.max(0.3, parseFloat(state.introDuration) || 3)
+                : 0;
+            const timelineBase = timelineOffsetBeforeClip + introTemplateOffset;
+
+            state.subtitles = cues.reduce((mapped, cue, index) => {
+                const sourceStart = clipSourceStart + cue.startSec;
+                const sourceEnd = clipSourceStart + cue.endSec;
+                if (sourceEnd <= clipSourceStart + 0.05 || sourceStart >= clipSourceEnd) return mapped;
+
+                const clippedSourceStart = Math.max(clipSourceStart, sourceStart);
+                const clippedSourceEnd = Math.min(clipSourceEnd, sourceEnd);
+                if (clippedSourceEnd <= clippedSourceStart + 0.05) return mapped;
+
+                const mappedStart = timelineBase + (window.getClipOutputElapsedForSourceTime
+                    ? window.getClipOutputElapsedForSourceTime(clip, clippedSourceStart)
+                    : Math.max(0, clippedSourceStart - clipSourceStart) / Math.max(0.25, Number(clip.speed) || 1));
+                const mappedEnd = timelineBase + (window.getClipOutputElapsedForSourceTime
+                    ? window.getClipOutputElapsedForSourceTime(clip, clippedSourceEnd)
+                    : Math.max(0, clippedSourceEnd - clipSourceStart) / Math.max(0.25, Number(clip.speed) || 1));
+
+                mapped.push({
+                    id: Date.now() + index + Math.random(),
+                    text: cue.text,
+                    startSec: mappedStart,
+                    endSec: Math.max(mappedStart + 0.35, mappedEnd)
+                });
+                return mapped;
+            }, []);
+            if (!state.subtitles.length) {
+                throw new Error('ভিডিওর মূল অংশে কোনো বক্তব্য পাওয়া যায়নি; ইন্ট্রো/আউট্রো বাদ দিয়ে আবার চেষ্টা করুন।');
+            }
             state.subtitlesEnabled = true;
             if (subtitleEnabledToggle) subtitleEnabledToggle.checked = true;
             renderSubtitleList();
             if (window.drawEditorFrame) window.drawEditorFrame();
             if (window.recordEditorHistory) window.recordEditorHistory('Auto subtitles generated from video audio');
             if (window.triggerAutoSave) window.triggerAutoSave();
-            alert(`${cues.length}টি বাংলা সাবটাইটেল তৈরি হয়েছে।`);
+            alert(`${state.subtitles.length}টি বাংলা সাবটাইটেল তৈরি হয়েছে।`);
         } catch (error) {
             console.error('Auto subtitle error:', error);
-            alert(`অটো সাবটাইটেল তৈরি করা যায়নি: ${error.message}`);
+            const message = error && error.name === 'AbortError'
+                ? 'সাবটাইটেল কাজ ২০ মিনিটে থেমেছে। ভিডিও ছোট অংশে ভাগ করে আবার চেষ্টা করুন।'
+                : error.message;
+            alert(`অটো সাবটাইটেল তৈরি করা যায়নি: ${message}`);
         } finally {
+            clearInterval(elapsedTimer);
+            clearTimeout(browserTimeout);
             generateSubtitleBtn.disabled = false;
             generateSubtitleBtn.innerHTML = originalLabel;
         }
@@ -3283,15 +3348,39 @@ document.addEventListener('DOMContentLoaded', () => {
             row.style.marginBottom = '6px';
             row.style.background = 'rgba(255,255,255,0.04)';
 
-            const label = document.createElement('span');
-            label.innerText = sub.text;
+            const label = document.createElement('button');
+            label.type = 'button';
+            label.textContent = sub.text || '';
+            label.title = 'ক্লিক করে সাবটাইটেল এডিট করুন';
             label.style.fontSize = '13px';
             label.style.flex = '1';
+            label.style.minWidth = '0';
+            label.style.textAlign = 'left';
+            label.style.border = 'none';
+            label.style.borderRadius = '5px';
+            label.style.padding = '7px';
+            label.style.color = '#fff';
+            label.style.background = 'rgba(15,23,42,0.55)';
+            label.style.cursor = 'text';
+            label.addEventListener('click', () => openSubtitleEditor(sub));
 
             const timeLabel = document.createElement('span');
             timeLabel.innerText = `${sub.startSec.toFixed(1)}s`;
             timeLabel.style.fontSize = '11px';
             timeLabel.style.opacity = '0.6';
+
+            const editBtn = document.createElement('button');
+            editBtn.innerHTML = '<i class="fa-solid fa-pencil"></i>';
+            editBtn.title = 'সাবটাইটেল লেখা এডিট করুন';
+            editBtn.setAttribute('aria-label', 'সাবটাইটেল লেখা এডিট করুন');
+            editBtn.style.background = 'transparent';
+            editBtn.style.border = 'none';
+            editBtn.style.cursor = 'pointer';
+            editBtn.style.color = '#60a5fa';
+            editBtn.addEventListener('click', () => {
+                row.style.outline = '1px solid rgba(96,165,250,0.75)';
+                openSubtitleEditor(sub);
+            });
 
             // Marker-style highlight toggle — fills every line of this cue with a
             // solid color band (see lineHighlight handling in editor.js drawFrame).
@@ -3322,6 +3411,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             row.appendChild(label);
             row.appendChild(timeLabel);
+            row.appendChild(editBtn);
             row.appendChild(highlightBtn);
             row.appendChild(removeBtn);
             subtitleListEl.appendChild(row);
@@ -3338,9 +3428,76 @@ document.addEventListener('DOMContentLoaded', () => {
     const subtitleSnapStatus = document.getElementById('subtitle-snap-status');
     const subtitleFontsizeSlider = document.getElementById('subtitle-fontsize-slider');
     const subtitleHighlightToggle = document.getElementById('subtitle-highlight-toggle');
+    const subtitleHighlightColor = document.getElementById('subtitle-highlight-color');
     const subtitleLineHighlightColor = document.getElementById('subtitle-line-highlight-color');
     const subtitlePositionSelect = document.getElementById('subtitle-position-select');
     const subtitleBgpillToggle = document.getElementById('subtitle-bgpill-toggle');
+
+    const subtitleEditModal = document.getElementById('subtitle-edit-modal');
+    const subtitleEditText = document.getElementById('subtitle-edit-text');
+    const subtitleEditStart = document.getElementById('subtitle-edit-start');
+    const subtitleEditEnd = document.getElementById('subtitle-edit-end');
+    const subtitleEditClose = document.getElementById('subtitle-edit-modal-close');
+    const subtitleEditCancel = document.getElementById('subtitle-edit-cancel');
+    const subtitleEditSave = document.getElementById('subtitle-edit-save');
+    const subtitleEditComma = document.getElementById('subtitle-edit-comma');
+    const subtitleEditDari = document.getElementById('subtitle-edit-dari');
+    let editingSubtitleId = null;
+
+    function closeSubtitleEditor() {
+        if (subtitleEditModal) subtitleEditModal.style.setProperty('display', 'none', 'important');
+        editingSubtitleId = null;
+    }
+
+    function openSubtitleEditor(sub) {
+        if (!sub || !subtitleEditModal || !subtitleEditText) return;
+        editingSubtitleId = sub.id;
+        subtitleEditText.value = sub.text || '';
+        if (subtitleEditStart) subtitleEditStart.value = (Number(sub.startSec) || 0).toFixed(1);
+        if (subtitleEditEnd) subtitleEditEnd.value = (Number(sub.endSec) || 0).toFixed(1);
+        subtitleEditModal.style.setProperty('display', 'flex', 'important');
+        subtitleEditModal.style.setProperty('align-items', 'center', 'important');
+        subtitleEditModal.style.setProperty('justify-content', 'center', 'important');
+        setTimeout(() => {
+            subtitleEditText.focus();
+            subtitleEditText.select();
+        }, 30);
+    }
+
+    function insertSubtitlePunctuation(mark) {
+        if (!subtitleEditText) return;
+        const start = subtitleEditText.selectionStart;
+        const end = subtitleEditText.selectionEnd;
+        subtitleEditText.setRangeText(mark, start, end, 'end');
+        subtitleEditText.focus();
+    }
+
+    if (subtitleEditClose) subtitleEditClose.addEventListener('click', closeSubtitleEditor);
+    if (subtitleEditCancel) subtitleEditCancel.addEventListener('click', closeSubtitleEditor);
+    if (subtitleEditModal) subtitleEditModal.addEventListener('click', event => {
+        if (event.target === subtitleEditModal) closeSubtitleEditor();
+    });
+    if (subtitleEditComma) subtitleEditComma.addEventListener('click', () => insertSubtitlePunctuation(','));
+    if (subtitleEditDari) subtitleEditDari.addEventListener('click', () => insertSubtitlePunctuation('।'));
+    if (subtitleEditSave) subtitleEditSave.addEventListener('click', () => {
+        const sub = (state.subtitles || []).find(item => item.id === editingSubtitleId);
+        if (!sub) { closeSubtitleEditor(); return; }
+        sub.text = (subtitleEditText.value || '').trim();
+        if (!sub.text) {
+            alert('সাবটাইটেল টেক্সট খালি রাখা যাবে না।');
+            subtitleEditText.focus();
+            return;
+        }
+        const start = Math.max(0, parseFloat(subtitleEditStart ? subtitleEditStart.value : sub.startSec) || 0);
+        const end = Math.max(start + 0.1, parseFloat(subtitleEditEnd ? subtitleEditEnd.value : sub.endSec) || start + 0.1);
+        sub.startSec = start;
+        sub.endSec = end;
+        closeSubtitleEditor();
+        renderSubtitleList();
+        if (window.drawEditorFrame) window.drawEditorFrame();
+        if (window.triggerAutoSave) window.triggerAutoSave();
+        if (window.recordEditorHistory) window.recordEditorHistory('Subtitle text and timing edited');
+    });
 
     // Returns the active (non-image) video clip whose audio we can decode, so the
     // same clip the subtitles were generated from is the one we snap against.
@@ -3383,7 +3540,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 position: 'bottom',
                 positionPct: 0.08,
                 highlightEnabled: true,
-                highlightColor: '#ffe600'
+                highlightColor: '#ffe600',
+                lineHighlightColor: '#ffe600'
             };
             syncSubtitleStyleUI();
             if (window.drawEditorFrame) window.drawEditorFrame();
@@ -3516,6 +3674,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const st = state.subtitleStyle || {};
         if (subtitleFontsizeSlider) subtitleFontsizeSlider.value = (st.fontSizePct != null ? st.fontSizePct * 100 : 4.5);
         if (subtitleHighlightToggle) subtitleHighlightToggle.checked = !!st.highlightEnabled;
+        if (subtitleHighlightColor) subtitleHighlightColor.value = st.highlightColor || '#ffe600';
         if (subtitleLineHighlightColor) subtitleLineHighlightColor.value = st.lineHighlightColor || '#ffe600';
         if (subtitlePositionSelect) subtitlePositionSelect.value = st.position || 'bottom';
         if (subtitleBgpillToggle) subtitleBgpillToggle.checked = (st.bgPillEnabled !== false);
@@ -3546,6 +3705,15 @@ document.addEventListener('DOMContentLoaded', () => {
             state.subtitleStyle.lineHighlightColor = e.target.value;
             renderSubtitleList();
             if (window.drawEditorFrame) window.drawEditorFrame();
+            if (window.triggerAutoSave) window.triggerAutoSave();
+        });
+    }
+    if (subtitleHighlightColor) {
+        subtitleHighlightColor.addEventListener('input', (e) => {
+            state.subtitleStyle = state.subtitleStyle || {};
+            state.subtitleStyle.highlightColor = e.target.value;
+            if (window.drawEditorFrame) window.drawEditorFrame();
+            if (window.triggerAutoSave) window.triggerAutoSave();
         });
     }
     if (subtitlePositionSelect) {
