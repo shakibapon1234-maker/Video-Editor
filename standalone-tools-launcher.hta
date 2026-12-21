@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>Studio Flow — স্বাধীন টুল লঞ্চার</title>
+  <hta:application
+    applicationname="Studio Flow Standalone Tools"
+    border="thin"
+    caption="yes"
+    contextmenu="no"
+    icon="icon.png"
+    maximizebutton="yes"
+    minimizebutton="yes"
+    showintaskbar="yes"
+    singleinstance="yes"
+    sysmenu="yes"
+    version="1.0"
+    windowstate="normal">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07111f;
+      --panel: #101d30;
+      --line: #263957;
+      --text: #edf5ff;
+      --muted: #9eb0c9;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 15% 0, #173c51, transparent 38%), var(--bg);
+      color: var(--text);
+      font: 14px/1.5 "Segoe UI", "Noto Sans Bengali", sans-serif;
+      overflow: auto;
+    }
+    .shell { max-width: 1120px; margin: auto; padding: 22px 20px 40px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0 0 4px; font-size: 25px; }
+    header p { margin: 0; color: var(--muted); }
+    .badge {
+      padding: 5px 10px;
+      border: 1px solid rgba(56,189,248,.4);
+      border-radius: 20px;
+      color: #7dd3fc;
+      background: rgba(56,189,248,.08);
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .notice {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border: 1px solid rgba(245,158,11,.45);
+      border-radius: 10px;
+      background: rgba(245,158,11,.09);
+      color: #fde68a;
+      font-size: 12.5px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 13px;
+    }
+    .card {
+      min-height: 148px;
+      display: flex;
+      flex-direction: column;
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: linear-gradient(145deg, #14253d, #0d192b);
+    }
+    .card h2 { margin: 0 0 7px; font-size: 16px; }
+    .card p { margin: 0 0 12px; color: var(--muted); font-size: 12.5px; flex: 1; }
+    .type {
+      display: inline-block;
+      margin-bottom: 8px;
+      color: #7dd3fc;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    button {
+      width: 100%;
+      border: 1px solid #3a78a1;
+      border-radius: 8px;
+      padding: 9px 12px;
+      color: #06111c;
+      background: linear-gradient(135deg, #38bdf8, #0284c7);
+      cursor: pointer;
+      font: inherit;
+      font-weight: 700;
+    }
+    button:hover { filter: brightness(1.12); }
+    button.server { background: linear-gradient(135deg, #34d399, #059669); border-color: #059669; }
+    button.cli { background: linear-gradient(135deg, #a78bfa, #7c3aed); border-color: #7c3aed; color: #fff; }
+    footer { margin-top: 16px; color: var(--muted); font-size: 11.5px; }
+    @media (max-width: 760px) {
+      .grid { grid-template-columns: 1fr; }
+      header { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <h1>Studio Flow — স্বাধীন টুল লঞ্চার</h1>
+        <p>সব স্বাধীন টুল এক জায়গা থেকে নির্বাচন করে খুলুন</p>
+      </div>
+      <span class="badge">একটি launcher · সব tool</span>
+    </header>
+
+    <div class="notice">
+      Server-based টুল (Audio Studio, Smart Cleaner, Video Analysis) চালাতে Video Editor server চালু থাকতে হবে। CLI টুলগুলো আলাদা Command Window খুলবে।
+    </div>
+
+    <div class="grid">
+      <article class="card">
+        <span class="type">CLI টুল</span>
+        <h2>Audio to Text</h2>
+        <p>অডিও থেকে বাংলা টেক্সট ও timestampসহ SRT তৈরি করুন।</p>
+        <button class="cli" type="button" data-bat="run_audio_to_text.bat">অডিও থেকে টেক্সট খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">CLI টুল</span>
+        <h2>Video to Text</h2>
+        <p>ভিডিওর অডিও থেকে বাংলা টেক্সট ও SRT তৈরি করুন।</p>
+        <button class="cli" type="button" data-bat="run_video_to_text.bat">ভিডিও থেকে টেক্সট খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Server page</span>
+        <h2>Audio Studio</h2>
+        <p>অডিও কাট, মিউট, EQ, noise reduction ও export।</p>
+        <button class="server" type="button" data-url="http://localhost:4000/audio-studio.html">Audio Studio খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Server page</span>
+        <h2>Smart Cleaner</h2>
+        <p>ভিডিওর গ্যাপ ও filler শব্দ দ্রুত শনাক্ত করে কাটুন।</p>
+        <button class="server" type="button" data-url="http://localhost:4000/smart-cleaner.html">Smart Cleaner খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Server page</span>
+        <h2>Video Analysis</h2>
+        <p>Timestampসহ screenshot, transcript ও SRT তৈরি করুন।</p>
+        <button class="server" type="button" data-url="http://localhost:4000/video-analysis.html">Video Analysis খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Local page</span>
+        <h2>Text to SRT</h2>
+        <p>Timestampযুক্ত টেক্সট পেস্ট করে স্বয়ংক্রিয় SRT তৈরি করুন।</p>
+        <button type="button" data-local="text-to-srt.html">Text to SRT খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Local page</span>
+        <h2>Motion Diagram Studio</h2>
+        <p>Motion diagram ও infographic তৈরি করুন।</p>
+        <button type="button" data-local="motion_diagram_studio.html">Motion Studio খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Local page</span>
+        <h2>Voice Typing</h2>
+        <p>ভয়েস দিয়ে টেক্সট টাইপ করুন।</p>
+        <button type="button" data-local="voice-typing\\index.html">Voice Typing খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">CLI টুল</span>
+        <h2>Silence Muter</h2>
+        <p>ভিডিও বা অডিওর নীরব অংশ mute করুন।</p>
+        <button class="cli" type="button" data-bat="run_audio_silence_muter.bat">Silence Muter খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">CLI টুল</span>
+        <h2>Background Music</h2>
+        <p>ভিডিওতে background music ও auto-ducking যোগ করুন।</p>
+        <button class="cli" type="button" data-bat="run_add_bg_music.bat">Background Music খুলুন</button>
+      </article>
+
+      <article class="card">
+        <span class="type">Local page</span>
+        <h2>Video to Audio</h2>
+        <p>ভিডিওর অডিও ট্র্যাক বের করে WAV বা MP3 করুন।</p>
+        <button type="button" data-local="video-to-audio.html">Video to Audio খুলুন</button>
+      </article>
+    </div>
+
+    <footer>
+      Launcher-এর সব path প্রজেক্ট ফোল্ডারের সাথে সম্পর্কিত। কোনো টুল না খুললে Video Editor server বা Python/FFmpeg setup চেক করুন।
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var shell = new ActiveXObject("WScript.Shell");
+      var root = unescape(location.pathname).replace(/\//g, "\\");
+      if (root.charAt(0) === "\\") root = root.substring(1);
+      root = root.substring(0, root.lastIndexOf("\\"));
+
+      function openTarget(target) {
+        try {
+          shell.Run('cmd.exe /d /c start "" "' + target + '"', 1, false);
+        } catch (e) {
+          alert("টুলটি খুলতে সমস্যা হয়েছে: " + e.description);
+        }
+      }
+
+      function runBat(name) {
+        var path = root + "\\" + name;
+        try {
+          shell.Run('cmd.exe /d /c start "" "' + path + '"', 1, false);
+        } catch (e) {
+          alert("BAT চালাতে সমস্যা হয়েছে: " + e.description);
+        }
+      }
+
+      var buttons = document.getElementsByTagName("button");
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].onclick = function () {
+          if (this.getAttribute("data-bat")) {
+            runBat(this.getAttribute("data-bat"));
+          } else if (this.getAttribute("data-local")) {
+            openTarget(root + "\\" + this.getAttribute("data-local"));
+          } else if (this.getAttribute("data-url")) {
+            openTarget(this.getAttribute("data-url"));
+          }
+        };
+      }
+    })();
+  </script>
+</body>
+</html>

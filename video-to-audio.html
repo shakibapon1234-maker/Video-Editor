@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Video to Audio — Studio Flow</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="video-to-audio.css">
+</head>
+<body>
+  <main class="tool-shell">
+    <header class="topbar">
+      <a href="standalone-tools-launcher.hta" class="back"><i class="fa-solid fa-arrow-left"></i> টুল লঞ্চার</a>
+      <div>
+        <h1><i class="fa-solid fa-file-audio"></i> Video to Audio</h1>
+        <p>ভিডিওর অডিও ট্র্যাক বের করে WAV বা MP3 হিসেবে ডাউনলোড করুন</p>
+      </div>
+    </header>
+
+    <section class="notice">
+      <i class="fa-solid fa-circle-info"></i>
+      <div>
+        <strong>স্বাধীন টুল</strong>
+        <span>ভিডিওটি এই কম্পিউটারে প্রসেস হবে। ভিডিওর মূল ফাইল বা অডিও কোনো সার্ভারে পাঠানো হবে না। WAV offline কাজ করবে; MP3-এর জন্য ইন্টারনেট প্রয়োজন হতে পারে।</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <label id="dropzone" class="dropzone" for="videoFile">
+        <i class="fa-solid fa-cloud-arrow-up"></i>
+        <strong>ভিডিও এখানে ছাড়ুন অথবা নির্বাচন করতে ক্লিক করুন</strong>
+        <span>MP4, MOV, MKV, WEBM, AVI, M4V</span>
+      </label>
+      <input id="videoFile" type="file" accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.avi,.mpeg,.mpg" hidden>
+
+      <div id="selectedFile" class="selected-file" hidden>
+        <div><i class="fa-solid fa-file-video"></i><strong id="fileName"></strong></div>
+        <button id="clearFile" type="button" class="button secondary">অন্য ভিডিও নিন</button>
+      </div>
+
+      <div id="settings" class="settings" hidden>
+        <label for="format">আউটপুট ফরম্যাট</label>
+        <select id="format">
+          <option value="wav">WAV — লসলেস, বড় ফাইল</option>
+          <option value="mp3">MP3 — ছোট ফাইল</option>
+        </select>
+        <button id="convertBtn" type="button" class="button primary">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> অডিও কনভার্ট করুন
+        </button>
+      </div>
+
+      <div id="progress" class="progress" hidden>
+        <div><span id="status">প্রসেসিং হচ্ছে…</span><b id="percent">0%</b></div>
+        <div class="bar"><span id="barFill"></span></div>
+      </div>
+
+      <div id="success" class="success" hidden>
+        <i class="fa-solid fa-circle-check"></i>
+        <strong>অডিও প্রস্তুত</strong>
+        <span id="successText"></span>
+        <a id="download" class="button primary" download><i class="fa-solid fa-download"></i> অডিও ডাউনলোড করুন</a>
+      </div>
+    </section>
+  </main>
+  <script src="video-to-audio.js"></script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Text to SRT — Studio Flow</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="text-to-srt.css">
+</head>
+<body>
+  <main class="tool-shell">
+    <header class="topbar">
+      <a href="index.html" class="back"><i class="fa-solid fa-arrow-left"></i> Video Editor</a>
+      <div>
+        <h1><i class="fa-solid fa-file-lines"></i> Text to SRT</h1>
+        <p>টেক্সট থেকে টাইমকোডসহ স্বাধীন SRT সাবটাইটেল তৈরি করুন</p>
+      </div>
+    </header>
+
+    <section class="notice">
+      <i class="fa-solid fa-circle-info"></i>
+      <div>
+        <strong>কীভাবে কাজ করবে</strong>
+        <span>টেক্সট দিন → শুরু সময়, প্রতিটি cue-এর দৈর্ঘ্য ও cue-এর মাঝে gap সেট করুন → SRT তৈরি করুন। প্রতিটি নতুন লাইন বা ফাঁকা লাইন দিয়ে আলাদা অনুচ্ছেদকে আলাদা cue করা যাবে।</span>
+      </div>
+    </section>
+
+    <div class="layout">
+      <section class="panel">
+        <h2><i class="fa-solid fa-align-left"></i> টেক্সট ইনপুট</h2>
+        <label for="sourceText">সাবটাইটেল টেক্সট</label>
+        <textarea id="sourceText" rows="16" placeholder="প্রথম সাবটাইটেল লাইন&#10;দ্বিতীয় সাবটাইটেল লাইন&#10;তৃতীয় সাবটাইটেল লাইন"></textarea>
+        <div class="input-actions">
+          <button id="sampleBtn" type="button" class="button secondary"><i class="fa-solid fa-flask"></i> নমুনা দিন</button>
+          <button id="clearBtn" type="button" class="button secondary"><i class="fa-solid fa-trash"></i> পরিষ্কার</button>
+          <span id="lineCount">0টি cue</span>
+        </div>
+      </section>
+
+      <section class="panel settings">
+        <h2><i class="fa-solid fa-clock"></i> টাইমিং সেটিংস</h2>
+        <label for="startTime">শুরু করার সময়</label>
+        <input id="startTime" type="text" value="00:00:00.000" spellcheck="false">
+        <small>ফরম্যাট: HH:MM:SS.mmm বা MM:SS.mmm</small>
+
+        <label for="cueDuration">প্রতি cue-এর দৈর্ঘ্য</label>
+        <div class="unit-input">
+          <input id="cueDuration" type="number" min="0.1" max="3600" step="0.1" value="3">
+          <span>সেকেন্ড</span>
+        </div>
+
+        <label for="cueGap">cue-এর মাঝে gap</label>
+        <div class="unit-input">
+          <input id="cueGap" type="number" min="0" max="3600" step="0.1" value="0.2">
+          <span>সেকেন্ড</span>
+        </div>
+
+        <label for="splitMode">কীভাবে cue ভাগ করবেন</label>
+        <select id="splitMode">
+          <option value="line">প্রতি নতুন লাইন</option>
+          <option value="paragraph">ফাঁকা লাইনের পর অনুচ্ছেদ</option>
+          <option value="timestamp">টেক্সটের timestamp থেকে (যেমন: (3:01) বাক্য)</option>
+        </select>
+        <small id="timestampHelp" hidden>প্রতিটি লাইনের শুরুতে `(3:01)`, `[3:01]` বা `3:01` দিন। পরের timestamp পর্যন্ত cue চলবে; শেষ cue-এর জন্য উপরের duration ব্যবহার হবে।</small>
+
+        <button id="generateBtn" type="button" class="button primary">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> SRT তৈরি করুন
+        </button>
+      </section>
+    </div>
+
+    <section class="panel output-panel">
+      <div class="output-head">
+        <h2><i class="fa-solid fa-code"></i> SRT Preview</h2>
+        <span id="outputStatus">এখনো SRT তৈরি হয়নি</span>
+      </div>
+      <textarea id="srtOutput" rows="14" readonly placeholder="SRT ফলাফল এখানে দেখা যাবে..."></textarea>
+      <div class="output-actions">
+        <button id="copyBtn" type="button" class="button secondary" disabled><i class="fa-solid fa-copy"></i> কপি করুন</button>
+        <button id="downloadBtn" type="button" class="button primary" disabled><i class="fa-solid fa-download"></i> .SRT ডাউনলোড</button>
+      </div>
+    </section>
+  </main>
+  <script src="text-to-srt.js"></script>
+</body>
+</html>
