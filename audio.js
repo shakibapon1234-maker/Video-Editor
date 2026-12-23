@@ -1965,6 +1965,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const ttsText = document.getElementById('tts-text');
     const ttsLang = document.getElementById('tts-lang');
     const ttsVoice = document.getElementById('tts-voice');
+    const ttsRate = document.getElementById('tts-rate');
+    const ttsPitch = document.getElementById('tts-pitch');
     const ttsPlayBtn = document.getElementById('tts-play-btn');
     const ttsStopBtn = document.getElementById('tts-stop-btn');
     const ttsRecordBtn = document.getElementById('tts-record-btn');
@@ -2035,22 +2037,37 @@ document.addEventListener('DOMContentLoaded', () => {
                     ttsAudioPreviewEl = null;
                 }
 
-                // Use the server Google Translate TTS proxy which produces 100% natural, authentic Bengali speech
-                const response = await fetch('/api/tts-proxy', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        provider: 'free-google',
-                        voice: lang,
-                        text: text
-                    })
-                });
+                async function fetchTtsAudioBlob(ttsInputText) {
+                    const selectedLang = (ttsLang && ttsLang.value) || 'edge:bn-BD-NabanitaNeural';
+                    const isEdgeNeural = selectedLang.startsWith('edge:');
+                    const payload = isEdgeNeural
+                        ? {
+                            provider: 'edge-neural',
+                            voice: selectedLang.slice(5),
+                            rate: parseFloat((ttsRate && ttsRate.value) || '1') || 1,
+                            pitch: parseFloat((ttsPitch && ttsPitch.value) || '1') || 1,
+                            text: ttsInputText
+                        }
+                        : {
+                            provider: 'free-google',
+                            voice: selectedLang,
+                            text: ttsInputText
+                        };
 
-                if (!response.ok) {
-                    throw new Error('TTS proxy response error: ' + response.status);
+                    const response = await fetch('/api/tts-proxy', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) {
+                        const errJson = await response.json().catch(() => null);
+                        throw new Error((errJson && errJson.error) || ('TTS proxy response error: ' + response.status));
+                    }
+                    return await response.blob();
                 }
 
-                const blob = await response.blob();
+                // Use the server TTS proxy (Edge Neural AI or Google Translate TTS)
+                const blob = await fetchTtsAudioBlob(text);
                 let playUrl = URL.createObjectURL(blob);
 
                 // If a voice changer profile is selected, process it through the WSOLA DSP engine
@@ -2084,8 +2101,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 await ttsAudioPreviewEl.play();
             } catch (err) {
-                console.warn('TTS proxy failed, trying Web Speech fallback:', err);
-                if ('speechSynthesis' in window) {
+                console.warn('TTS proxy failed:', err);
+                const selectedLang = (ttsLang && ttsLang.value) || '';
+                if (!selectedLang.startsWith('edge:') && !selectedLang.startsWith('bn') && 'speechSynthesis' in window) {
                     const u = buildTtsUtterance();
                     window.speechSynthesis.cancel();
                     u.onend = () => {
@@ -2103,7 +2121,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else {
                     if (ttsPlayBtn) ttsPlayBtn.style.display = 'inline-flex';
                     if (ttsStopBtn) ttsStopBtn.style.display = 'none';
-                    showTtsStatus('⚠️ টেক্সট প্লে করা যায়নি।');
+                    showTtsStatus('⚠️ ভয়েস তৈরি করা যায়নি: ' + (err && err.message ? err.message : 'অজানা ত্রুটি'));
                 }
             }
         });
@@ -2162,20 +2180,32 @@ document.addEventListener('DOMContentLoaded', () => {
             showTtsStatus('🎙️ ভয়েসওভার তৈরি হচ্ছে...');
 
             try {
+                const selectedLang = (ttsLang && ttsLang.value) || 'edge:bn-BD-NabanitaNeural';
+                const isEdgeNeural = selectedLang.startsWith('edge:');
                 const response = await fetch('/api/tts-proxy', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({
-                        provider: 'free-google',
-                        voice: (ttsLang && ttsLang.value) || 'bn-BD',
-                        text: text
-                    })
+                    body: JSON.stringify(
+                        isEdgeNeural
+                            ? {
+                                provider: 'edge-neural',
+                                voice: selectedLang.slice(5),
+                                rate: parseFloat((ttsRate && ttsRate.value) || '1') || 1,
+                                pitch: parseFloat((ttsPitch && ttsPitch.value) || '1') || 1,
+                                text: text
+                            }
+                            : {
+                                provider: 'free-google',
+                                voice: selectedLang,
+                                text: text
+                            }
+                    )
                 });
 
                 if (!response.ok) {
-                    const errData = await response.json();
+                    const errData = await response.json().catch(() => ({}));
                     throw new Error(errData.error || `HTTP error! status: ${response.status}`);
                 }
 
@@ -2929,6 +2959,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- 7. Auto Subtitle (Phase 5A) ---
     const generateSubtitleBtn = document.getElementById('generate-subtitle-btn');
+    const subtitleEngineSelect = document.getElementById('subtitle-engine-select');
+    const subtitleAiKeyRow = document.getElementById('subtitle-ai-key-row');
+    const subtitleAiKeyLabel = document.getElementById('subtitle-ai-key-label');
+    const subtitleAiKeyInput = document.getElementById('subtitle-ai-key-input');
+    const subtitleAiKeyHint = document.getElementById('subtitle-ai-key-hint');
     const voiceDubBtn = document.getElementById('voice-dub-btn');
     const voiceDubHint = document.getElementById('voice-dub-hint');
     const subtitleEnabledToggle = document.getElementById('subtitle-enabled-toggle');
@@ -2948,6 +2983,46 @@ document.addEventListener('DOMContentLoaded', () => {
             state.subtitlesEnabled = e.target.checked;
             if (window.drawEditorFrame) window.drawEditorFrame();
         });
+    }
+
+    if (subtitleEngineSelect) {
+        const savedEngine = localStorage.getItem('subtitle_engine_mode');
+        if (savedEngine && ['google', 'whisper', 'groq', 'gemini'].includes(savedEngine)) {
+            subtitleEngineSelect.value = savedEngine;
+        }
+        const syncSubtitleEngineUi = () => {
+            const eng = subtitleEngineSelect.value;
+            localStorage.setItem('subtitle_engine_mode', eng);
+            if (!subtitleAiKeyRow) return;
+            if (eng === 'groq' || eng === 'gemini') {
+                subtitleAiKeyRow.style.display = 'block';
+                if (subtitleAiKeyLabel) {
+                    subtitleAiKeyLabel.textContent = eng === 'groq'
+                        ? 'Groq API Key (ফ্রি — console.groq.com)'
+                        : 'Gemini API Key (ফ্রি — aistudio.google.com)';
+                }
+                if (subtitleAiKeyHint) {
+                    subtitleAiKeyHint.textContent = eng === 'groq'
+                        ? 'Groq Whisper Large-v3 বাংলা ও ইংরেজি মিশ্রিত কথায় নিখুঁত বানান এবং দাঁড়ি-কমাসহ সাবটাইটেল দেয়।'
+                        : 'Gemini 2.5 Flash সরাসরি অডিও শুনে বাংলা একাডেমি বানান ও দাঁড়ি-কমাসহ সাবটাইটেল তৈরি করে।';
+                }
+                if (subtitleAiKeyInput) {
+                    subtitleAiKeyInput.value = localStorage.getItem(`subtitle_ai_api_key_${eng}`) || '';
+                }
+            } else {
+                subtitleAiKeyRow.style.display = 'none';
+            }
+        };
+        subtitleEngineSelect.addEventListener('change', syncSubtitleEngineUi);
+        if (subtitleAiKeyInput) {
+            subtitleAiKeyInput.addEventListener('input', () => {
+                const eng = subtitleEngineSelect.value;
+                if (eng === 'groq' || eng === 'gemini') {
+                    localStorage.setItem(`subtitle_ai_api_key_${eng}`, subtitleAiKeyInput.value.trim());
+                }
+            });
+        }
+        syncSubtitleEngineUi();
     }
 
     if (generateSubtitleBtn) {
@@ -2978,6 +3053,12 @@ document.addEventListener('DOMContentLoaded', () => {
             alert('আগে একটি মূল ভিডিও ক্লিপ যোগ করুন।');
             return;
         }
+        const selectedEngine = subtitleEngineSelect ? subtitleEngineSelect.value : 'google';
+        const aiApiKey = subtitleAiKeyInput ? subtitleAiKeyInput.value.trim() : '';
+        if ((selectedEngine === 'groq' || selectedEngine === 'gemini') && !aiApiKey) {
+            alert(`${selectedEngine === 'groq' ? 'Groq' : 'Gemini'} ইঞ্জিন ব্যবহার করতে একটি ফ্রি API Key দিন অথবা অন্য ইঞ্জিন নির্বাচন করুন।`);
+            return;
+        }
         const originalLabel = generateSubtitleBtn.innerHTML;
         generateSubtitleBtn.disabled = true;
         generateSubtitleBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> অডিও থেকে সাবটাইটেল তৈরি হচ্ছে…';
@@ -2999,10 +3080,15 @@ document.addEventListener('DOMContentLoaded', () => {
             );
             const subtitleApiUrl =
                 `/api/auto-subtitle?filename=${encodeURIComponent(clip.name || 'video.mp4')}` +
-                `&language=bn&trimStart=${clipSourceStart.toFixed(3)}&trimEnd=${clipSourceEnd.toFixed(3)}`;
+                `&language=bn&engine=${encodeURIComponent(selectedEngine)}` +
+                `&trimStart=${clipSourceStart.toFixed(3)}&trimEnd=${clipSourceEnd.toFixed(3)}`;
+            const headers = { 'Content-Type': 'application/octet-stream' };
+            if (aiApiKey && (selectedEngine === 'groq' || selectedEngine === 'gemini')) {
+                headers['x-ai-api-key'] = aiApiKey;
+            }
             const response = await fetch(subtitleApiUrl, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/octet-stream' },
+                headers,
                 body: clip.file,
                 signal: abortController.signal
             });

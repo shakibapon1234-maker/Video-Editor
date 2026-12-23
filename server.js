@@ -188,18 +188,83 @@ function splitTextIntoChunks(text, maxLength = 180) {
 // call, then streams the audio back to the browser.
 app.post('/api/tts-proxy', async (req, res) => {
     try {
-        const { provider, apiKey, voice, text } = req.body || {};
+        const { provider, apiKey, voice, text, rate, pitch } = req.body || {};
         if (!text) {
             return res.status(400).json({ error: 'Text is required' });
         }
 
-        if (provider !== 'free-google' && !apiKey) {
+        if (provider !== 'free-google' && provider !== 'edge-neural' && !apiKey) {
             return res.status(400).json({ error: 'apiKey is required for this provider' });
         }
 
         let upstreamUrl, headers, body;
 
-        if (provider === 'free-google') {
+        if (provider === 'edge-neural') {
+            const safeVoice = /^[a-zA-Z0-9-]+$/.test(String(voice || '')) ? String(voice) : 'bn-BD-NabanitaNeural';
+            const numRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+            const ratePct = Math.round((numRate - 1.0) * 100);
+            const rateArg = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+            const numPitch = Math.max(0.5, Math.min(2.0, Number(pitch) || 1.0));
+            const pitchHz = Math.round((numPitch - 1.0) * 25);
+            const pitchArg = `${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz`;
+
+            const outMp3 = path.join(os.tmpdir(), `edge_tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp3`);
+            const scriptPath = path.join(__dirname, 'edge_tts_synth.py');
+
+            try {
+                await new Promise((resolve, reject) => {
+                    const proc = cp.spawn('python', [
+                        scriptPath,
+                        '--voice', safeVoice,
+                        '--rate', rateArg,
+                        '--pitch', pitchArg,
+                        '--out', outMp3
+                    ], { cwd: __dirname, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+
+                    let stderr = '';
+                    proc.stderr.on('data', d => { stderr += d.toString(); });
+                    proc.on('error', reject);
+                    proc.on('close', code => {
+                        if (code !== 0 || !fs.existsSync(outMp3)) {
+                            reject(new Error(stderr.trim().slice(-600) || `Edge TTS exit code ${code}`));
+                            return;
+                        }
+                        resolve();
+                    });
+                    proc.stdin.write(String(text), 'utf8');
+                    proc.stdin.end();
+                });
+
+                const buf = fs.readFileSync(outMp3);
+                res.setHeader('Content-Type', 'audio/mpeg');
+                res.setHeader('Access-Control-Allow-Origin', '*');
+                return res.send(buf);
+            } catch (edgeErr) {
+                console.warn('[TTS] Edge Neural failed, falling back to Google TTS:', edgeErr.message);
+                const fallbackLang = safeVoice.startsWith('en') ? 'en-US' : 'bn-BD';
+                const chunks = splitTextIntoChunks(text, 180);
+                const buffers = [];
+                for (const chunk of chunks) {
+                    const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(fallbackLang)}&client=tw-ob&q=${encodeURIComponent(chunk)}`;
+                    const response = await fetch(url, {
+                        headers: {
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                        }
+                    });
+                    if (!response.ok) {
+                        throw edgeErr;
+                    }
+                    buffers.push(Buffer.from(await response.arrayBuffer()));
+                }
+                const buf = Buffer.concat(buffers);
+                res.setHeader('Content-Type', 'audio/mpeg');
+                res.setHeader('X-TTS-Fallback', 'google');
+                res.setHeader('Access-Control-Allow-Origin', '*');
+                return res.send(buf);
+            } finally {
+                fs.rmSync(outMp3, { force: true });
+            }
+        } else if (provider === 'free-google') {
             const lang = voice || 'bn-BD';
             const chunks = splitTextIntoChunks(text, 180);
             const buffers = [];

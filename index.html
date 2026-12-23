@@ -4082,8 +4082,14 @@
                                             <div class="control-group">
                                                 <label style="font-size: 12px;">ভাষা / ইঞ্জিন</label>
                                                 <select id="tts-lang" class="form-select">
-                                                    <option value="bn-BD">বাংলা (Google Bengali Neural 🇧🇩)</option>
-                                                    <option value="en-US">English (en-US 🇺🇸)</option>
+                                                    <option value="edge:bn-BD-NabanitaNeural">বাংলা নারী কণ্ঠ — Nabanita Neural (ফ্রি AI ✨)</option>
+                                                    <option value="edge:bn-BD-PradeepNeural">বাংলা পুরুষ কণ্ঠ — Pradeep Neural (ফ্রি AI ✨)</option>
+                                                    <option value="edge:bn-IN-TanishaaNeural">বাংলা (কলকাতা) নারী — Tanishaa Neural (ফ্রি AI)</option>
+                                                    <option value="edge:bn-IN-BashkarNeural">বাংলা (কলকাতা) পুরুষ — Bashkar Neural (ফ্রি AI)</option>
+                                                    <option value="edge:en-US-AriaNeural">English Female — Aria Neural (ফ্রি AI)</option>
+                                                    <option value="edge:en-US-GuyNeural">English Male — Guy Neural (ফ্রি AI)</option>
+                                                    <option value="bn-BD">বাংলা (Google Basic 🇧🇩)</option>
+                                                    <option value="en-US">English (Google Basic 🇺🇸)</option>
                                                 </select>
                                             </div>
                                             <div class="control-group">
@@ -4458,7 +4464,23 @@
                                 <h3>Auto Subtitle (অটো সাবটাইটেল)</h3>
                             </div>
                             <div class="card-body">
-                                <p class="help-text">ভিডিও প্লে করার সাথে সাথে আপনার কথা শুনে স্বয়ংক্রিয়ভাবে সাবটাইটেল তৈরি হবে (ব্রাউজারের Speech Recognition ব্যবহার করে)। ভিডিও Play করুন এবং কথা শুনুন — তৈরি হওয়া সাবটাইটেল নিচে লিস্টে দেখা যাবে।</p>
+                                <p class="help-text">ভিডিওর অডিও থেকে স্বয়ংক্রিয়ভাবে সাবটাইটেল তৈরি হবে। সঠিক বানান ও দাঁড়ি-কমাসহ নিখুঁত ফলাফলের জন্য পছন্দের ইঞ্জিন বেছে নিন।</p>
+
+                                <div class="control-group mt-2" style="margin-bottom: 8px;">
+                                    <label for="subtitle-engine-select" style="font-size: 12px;">Subtitle Engine (ইঞ্জিন / একুরেসি মোড)</label>
+                                    <select id="subtitle-engine-select" class="form-select">
+                                        <option value="google">Google Speech + স্মার্ট দাঁড়ি/কমা (ফ্রি, কোনো Key নেই)</option>
+                                        <option value="groq">Groq Whisper Large-v3 (সর্বোচ্চ একুরেসি — ফ্রি API Key)</option>
+                                        <option value="gemini">Gemini 2.5 Flash AI (সর্বোচ্চ একুরেসি — ফ্রি API Key)</option>
+                                        <option value="whisper">Offline Whisper AI (লোকাল, দাঁড়ি/কমাসহ)</option>
+                                    </select>
+                                </div>
+
+                                <div id="subtitle-ai-key-row" class="control-group mt-2" style="display: none; margin-bottom: 10px;">
+                                    <label for="subtitle-ai-key-input" id="subtitle-ai-key-label" style="font-size: 12px;">API Key (লোকাল ব্রাউজারে সেভ থাকবে)</label>
+                                    <input type="password" id="subtitle-ai-key-input" class="form-control" placeholder="API Key এখানে পেস্ট করুন..." autocomplete="off">
+                                    <p class="help-text mt-1" id="subtitle-ai-key-hint" style="font-size: 11px; color: #94a3b8;"></p>
+                                </div>
 
                                 <button id="generate-subtitle-btn" class="btn btn-secondary btn-block mt-3">
                                     <i class="fa-solid fa-closed-captioning"></i> Listen & Generate (ভিডিও থেকে শোনা শুরু করুন)

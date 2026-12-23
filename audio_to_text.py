@@ -140,22 +140,215 @@ def pick_file_with_gui():
     except Exception:
         return ""
 
+def _split_long_segment(segment, start_ms, max_ms=8500, target_ms=6000):
+    """Split a long continuous speech segment at the quietest point near target_ms.
+    Returns (cue_start_ms, cue_end_ms, audio_segment) where audio_segment includes
+    a small 160ms tail padding so the final word is not clipped during recognition.
+    """
+    duration_ms = len(segment)
+    if duration_ms <= max_ms:
+        return [(start_ms, start_ms + duration_ms, segment)]
+
+    parts = []
+    cursor = 0
+    while cursor < duration_ms:
+        remaining = duration_ms - cursor
+        if remaining <= max_ms:
+            parts.append((start_ms + cursor, start_ms + duration_ms, segment[cursor:]))
+            break
+
+        # Search for the quietest 160ms window between 4.0s and 8.5s from cursor
+        search_start = cursor + 4000
+        search_end = min(duration_ms - 800, cursor + max_ms)
+        if search_end <= search_start:
+            split_at = min(duration_ms, cursor + target_ms)
+        else:
+            best_pos = cursor + target_ms
+            best_rms = float('inf')
+            step = 80
+            for pos in range(search_start, search_end, step):
+                window = segment[pos:pos + 160]
+                if window.rms < best_rms:
+                    best_rms = window.rms
+                    best_pos = pos + 80
+            split_at = best_pos
+
+        # Give recognition 160ms extra tail so boundary words are not cut mid-syllable
+        audio_end = min(duration_ms, split_at + 160)
+        parts.append((start_ms + cursor, start_ms + split_at, segment[cursor:audio_end]))
+        cursor = split_at
+    return parts
+
+
+def _build_speech_chunks(sound):
+    """Build silence-aware speech chunks so words are not chopped mid-syllable."""
+    from pydub.silence import detect_nonsilent
+
+    if sound.dBFS == float('-inf'):
+        return []
+
+    silence_thresh = max(-42.0, sound.dBFS - 14.0)
+    nonsilent_ranges = detect_nonsilent(
+        sound, min_silence_len=200, silence_thresh=silence_thresh, seek_step=10
+    )
+    if not nonsilent_ranges:
+        return []
+
+    total_ms = len(sound)
+    pad_ms = 140
+    padded = [
+        (max(0, s - pad_ms), min(total_ms, e + pad_ms))
+        for s, e in nonsilent_ranges
+    ]
+
+    # Merge nearby segments only if gap < 260ms and combined length <= 6500ms
+    merged = []
+    for s, e in padded:
+        if merged and (s - merged[-1][1]) < 260 and (e - merged[-1][0]) <= 6500:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+
+    chunks = []
+    for s, e in merged:
+        seg = sound[s:e]
+        chunks.extend(_split_long_segment(seg, s, max_ms=8500, target_ms=6000))
+    return chunks
+
+
+_BN_QUESTION_WORDS = {
+    'কি', 'কী', 'কেন', 'কোথায়', 'কোথায়', 'কবে', 'কেমন', 'কত', 'কোন', 'কে',
+    'কার', 'কাকে', 'কাদের', 'কিসের', 'নাকি'
+}
+_BN_CONJUNCTIONS = {
+    'কিন্তু', 'তবে', 'কারণ', 'যেমন', 'অর্থাৎ', 'তাহলে', 'সুতরাং', 'যদিও',
+    'তবুও', 'এছাড়া', 'এছাড়া', 'তাছাড়া', 'তাছাড়া', 'অথবা', 'নয়তো', 'নয়তো'
+}
+_BN_SENTENCE_END_WORDS = {
+    'হয়', 'হয়', 'হবে', 'হয়েছে', 'হয়েছে', 'হয়েছিল', 'হয়েছিল', 'হলো', 'হল',
+    'করে', 'করেন', 'করেছে', 'করবে', 'করবেন', 'করুন', 'করি', 'করছি', 'করছে',
+    'আছে', 'আছেন', 'ছিল', 'ছিলেন', 'নেই', 'নয়', 'নয়', 'থাকুন', 'থাকবে', 'থাকছে',
+    'যায়', 'যায়', 'যাবে', 'যাচ্ছে', 'পারে', 'পারেন', 'পারবে', 'পারি',
+    'বলে', 'বলেন', 'বলেছে', 'বলি', 'লাগে', 'উচিত', 'দরকার', 'সম্ভব',
+    'গুরুত্বপূর্ণ', 'প্রয়োজন', 'প্রয়োজন', 'জানান', 'দেখুন', 'শুনুন', 'দিন',
+    'পারবেন', 'হয়ে', 'আসে', 'দেখায়', 'দেখায়', 'ফেললেন', 'বদলায়', 'বদলায়',
+    'দাঁড়ান', 'দাঁড়ান', 'ছাড়বেন না', 'পাল্টাবে', 'হয়ে যাবে', 'হয়ে যাবে'
+}
+_BN_MID_CLAUSE_VERBS = {
+    'হয়', 'হয়', 'হবে', 'হয়েছে', 'হয়েছে', 'হলো', 'হল', 'যাচ্ছে', 'যাবে',
+    'আছে', 'ছিল', 'নেই', 'নয়', 'নয়', 'পারে', 'পারেন', 'পারবে', 'করুন',
+    'থাকুন', 'শুনুন', 'দেখুন', 'বলি', 'পাল্টাবে', 'লাগে', 'আসে', 'বদলায়',
+    'বদলায়', 'দেখায়', 'দেখায়', 'ফেললেন', 'দেখবেন', 'জানবেন', 'করবেন', 'দিন'
+}
+_BN_NEW_SENTENCE_STARTERS = {
+    'এখন', 'আজ', 'আজকের', 'কিন্তু', 'তবে', 'তাই', 'কারণ', 'মানে', 'ধরুন',
+    'ভাবুন', 'শুধু', 'এখানে', 'এবার', 'তাহলে', 'এগুলো', 'ফলে', 'শর্টকাটে',
+    'একই', 'নতুন', 'প্রথমটা', 'দ্বিতীয়টা', 'দ্বিতীয়টা', 'সংখ্যাগুলো',
+    'বিজ্ঞাপনের', 'যাদের', 'যতক্ষণ', 'সেগুলো', 'সাবস্ক্রাইবার', 'স্টেশন',
+    'আমি', 'আপনি', 'আপনার', 'এটা', 'সেটা', 'ওটা', 'এর', 'আর'
+}
+_BN_NON_TERMINAL_LAST = {
+    'এবং', 'আর', 'ও', 'বা', 'যে', 'যদি', 'তাই', 'কিন্তু', 'তবে', 'থেকে',
+    'জন্য', 'দিয়ে', 'দিয়ে', 'নিয়ে', 'নিয়ে', 'মধ্যে', 'ক্ষেত্রে', 'একটি',
+    'একটা', 'এই', 'সেই', 'তার', 'এর', 'হয়ে', 'হয়ে', 'করে', 'থেকেই'
+}
+
+
+def restore_bengali_punctuation(entries, language='bn'):
+    """Add commas, full stops (dari / period), and question marks based on pauses and grammar."""
+    if not entries:
+        return entries
+
+    import re
+    punctuated = []
+    total = len(entries)
+
+    for i, (idx, start_sec, end_sec, text) in enumerate(entries):
+        t = re.sub(r'\s+', ' ', text).strip()
+        if not t:
+            continue
+
+        if language != 'bn':
+            if t[-1] not in '.?!':
+                next_gap = (entries[i + 1][1] - end_sec) if i + 1 < total else 999.0
+                if next_gap >= 0.35 or i == total - 1:
+                    t += '.'
+            punctuated.append((len(punctuated) + 1, start_sec, end_sec, t))
+            continue
+
+        # Scan inside the cue for clause conjunctions (comma) and sentence breaks (dari)
+        words = t.split(' ')
+        if len(words) >= 3:
+            rebuilt = [words[0]]
+            for w_idx in range(1, len(words)):
+                prev_raw = rebuilt[-1]
+                prev_clean = prev_raw.strip('।,?!.')
+                curr_clean = words[w_idx].strip('।,?!.')
+
+                if not prev_raw.endswith((',', '।', '?', '!')):
+                    if curr_clean in _BN_CONJUNCTIONS:
+                        rebuilt[-1] = prev_raw + ','
+                    elif (
+                        prev_clean in _BN_MID_CLAUSE_VERBS
+                        and curr_clean in _BN_NEW_SENTENCE_STARTERS
+                        and w_idx >= 2
+                        and (len(words) - w_idx) >= 2
+                    ):
+                        # Avoid splitting "করুন না" / "হয় না"
+                        if curr_clean not in {'না', 'নি'}:
+                            rebuilt[-1] = prev_raw + ('?' if prev_clean in _BN_QUESTION_WORDS else '।')
+                rebuilt.append(words[w_idx])
+            t = ' '.join(rebuilt)
+
+        if t[-1] in ('।', '?', '!', ',', '.'):
+            punctuated.append((len(punctuated) + 1, start_sec, end_sec, t))
+            continue
+
+        next_gap = (entries[i + 1][1] - end_sec) if i + 1 < total else 999.0
+        t_words = t.split(' ')
+        last_word = t_words[-1].strip('।,?!.')
+        first_word = t_words[0].strip('।,?!.')
+
+        is_question = (
+            last_word in _BN_QUESTION_WORDS
+            or (len(t_words) <= 10 and any(w.strip('।,?!.') in {'কোথায়', 'কোথায়', 'কেন', 'কেমন', 'কীভাবে', 'কিভাবে', 'কবে', 'কত'} for w in t_words))
+            or (first_word in {'কী', 'কেন', 'কোথায়', 'কোথায়', 'কেমন', 'কীভাবে', 'কিভাবে'} and next_gap >= 0.25)
+        )
+
+        if is_question:
+            t += '?'
+        elif i == total - 1:
+            t += '।'
+        elif last_word in _BN_SENTENCE_END_WORDS and last_word not in _BN_NON_TERMINAL_LAST:
+            t += '।'
+        elif next_gap >= 0.45 and last_word not in _BN_NON_TERMINAL_LAST:
+            t += '।'
+        elif next_gap >= 0.25 and len(t_words) >= 4 and last_word in _BN_NON_TERMINAL_LAST:
+            t += ','
+
+        punctuated.append((len(punctuated) + 1, start_sec, end_sec, t))
+
+    return punctuated
+
+
 def convert_with_google(file_path, language='bn'):
     """Fast Google Speech Recognition for Bengali or English."""
     language_code = {'bn': 'bn-BD', 'en': 'en-US'}.get(language)
     if not language_code:
         raise ValueError("Google Speech-এর জন্য বাংলা বা English ভাষা বেছে নিন।")
     safe_print(f"\n[+] মোড: ⚡ Google Speech Recognition ({language_code})")
-    safe_print("[*] অডিও প্রস্তুত করা হচ্ছে...")
+    safe_print("[*] অডিও প্রস্তুত ও পরিষ্কার করা হচ্ছে...")
 
     temp_dir = tempfile.mkdtemp(prefix="audio_to_text_")
     temp_wav = os.path.join(temp_dir, "temp_full.wav")
 
     try:
         # Extract audio using FFmpeg (-vn ensures any video track is ignored)
+        # Apply highpass + dynamic audio normalization so quiet/muffled speech is clear.
         cmd = [
-            'ffmpeg', '-y', '-i', file_path,
+            ffmpeg_bin or 'ffmpeg', '-y', '-i', file_path,
             '-vn',
+            '-af', 'highpass=f=80,dynaudnorm=f=150:g=15',
             '-acodec', 'pcm_s16le',
             '-ar', '16000', '-ac', '1', '-f', 'wav',
             temp_wav
@@ -164,51 +357,28 @@ def convert_with_google(file_path, language='bn'):
 
         import speech_recognition as sr
         from pydub import AudioSegment
-        from pydub.silence import detect_nonsilent
-        if os.path.exists(ffmpeg_bin):
+        if ffmpeg_bin and os.path.exists(ffmpeg_bin):
             AudioSegment.converter = ffmpeg_bin
 
         r = sr.Recognizer()
-        # Prevent one unavailable Google request from blocking the whole
-        # transcription indefinitely.
-        r.operation_timeout = 8
+        r.operation_timeout = 10
         sound = AudioSegment.from_wav(temp_wav)
-
-        # Short requests make subtitle timing useful.  A 12-second request
-        # made a sentence spoken after a 5-second intro appear from 00:00:00,
-        # because Google returns text but no word-level timestamps.  Five
-        # seconds keeps the first spoken cue close to where speech begins.
-        chunk_length_ms = 5000
-        chunks = [sound[i:i + chunk_length_ms] for i in range(0, len(sound), chunk_length_ms)]
-        total_chunks = len(chunks)
-
         duration_sec = len(sound) / 1000.0
-        safe_print(f"[*] মোট অডিও দৈর্ঘ্য: {duration_sec:.1f} সেকেন্ড ({total_chunks} টি সেগমেন্ট)")
+
+        speech_chunks = _build_speech_chunks(sound)
+        total_chunks = len(speech_chunks)
+
+        safe_print(f"[*] মোট অডিও দৈর্ঘ্য: {duration_sec:.1f} সেকেন্ড ({total_chunks} টি স্বাভাবিক স্পিচ সেগমেন্ট)")
         safe_print("[*] ভয়েস থেকে টেক্সটে রূপান্তর চলছে...\n")
 
-        full_text = []
-        srt_entries = []
+        raw_entries = []
 
-        for idx, chunk in enumerate(chunks, 1):
+        for idx, (start_ms, end_ms, chunk) in enumerate(speech_chunks, 1):
             chunk_file = os.path.join(temp_dir, f"chunk_{idx}.wav")
             chunk.export(chunk_file, format="wav")
 
-            start_sec = ((idx - 1) * chunk_length_ms) / 1000.0
-            end_sec = min((idx * chunk_length_ms) / 1000.0, duration_sec)
-
-            # Google returns text for a whole 12-second request but does not
-            # return word timestamps.  Find the audible window inside that
-            # request so an opening silent intro does not display the first
-            # spoken sentence at 00:00:00.
-            cue_start_sec, cue_end_sec = start_sec, end_sec
-            if chunk.dBFS != float('-inf'):
-                threshold = max(-45.0, chunk.dBFS - 18.0)
-                audible_ranges = detect_nonsilent(
-                    chunk, min_silence_len=350, silence_thresh=threshold, seek_step=10
-                )
-                if audible_ranges:
-                    cue_start_sec = start_sec + audible_ranges[0][0] / 1000.0
-                    cue_end_sec = start_sec + audible_ranges[-1][1] / 1000.0
+            cue_start_sec = start_ms / 1000.0
+            cue_end_sec = min(end_ms / 1000.0, duration_sec)
 
             with sr.AudioFile(chunk_file) as source:
                 audio_data = r.record(source)
@@ -216,12 +386,10 @@ def convert_with_google(file_path, language='bn'):
                     text = r.recognize_google(audio_data, language=language_code)
                     if text.strip():
                         clean_text = text.strip()
-                        full_text.append(clean_text)
-                        srt_entries.append((len(srt_entries) + 1, cue_start_sec, cue_end_sec, clean_text))
+                        raw_entries.append((len(raw_entries) + 1, cue_start_sec, cue_end_sec, clean_text))
                         preview = clean_text[:65] + ("..." if len(clean_text) > 65 else "")
                         safe_print(f"  [{idx:02d}/{total_chunks:02d}] ✓ {preview}")
                 except sr.UnknownValueError:
-                    # Silence or background noise
                     pass
                 except sr.RequestError as e:
                     safe_print(f"  [{idx:02d}/{total_chunks:02d}] ⚠️ রিকোয়েস্ট সমস্যা: {e}")
@@ -232,7 +400,8 @@ def convert_with_google(file_path, language='bn'):
             except Exception:
                 pass
 
-        final_transcript = " ".join(full_text).strip()
+        srt_entries = restore_bengali_punctuation(raw_entries, language=language)
+        final_transcript = " ".join(entry[3] for entry in srt_entries).strip()
         return final_transcript, srt_entries
 
     finally:
@@ -255,7 +424,7 @@ def convert_with_whisper(file_path, model_name='small', language='bn'):
     # produce a repeated string of unrelated glyphs instead of no speech.
     prompt = None
     if language == 'bn':
-        prompt = '\u09ac\u09be\u0982\u09b2\u09be \u09ad\u09be\u09b7\u09be\u09b0 \u09b8\u09c1\u09a8\u09bf\u09b0\u09cd\u09a6\u09bf\u09b7\u09cd\u099f \u09b2\u09bf\u09aa\u09bf\u09a8\u09cd\u09a4\u09b0 \u0995\u09b0\u09c1\u09a8\u0964'
+        prompt = 'আমি বাংলায় কথা বলছি, এবং প্রতিটি বাক্যে সঠিক দাঁড়ি, কমা ও প্রশ্নবোধক চিহ্ন ব্যবহার করছি।'
 
     result = model.transcribe(
         file_path,

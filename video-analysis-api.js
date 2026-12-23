@@ -221,6 +221,136 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         });
     }
 
+    function formatSrtTimestamp(seconds) {
+        const s = Math.max(0, Number(seconds) || 0);
+        const hrs = Math.floor(s / 3600);
+        const mins = Math.floor((s % 3600) / 60);
+        const secs = Math.floor(s % 60);
+        const ms = Math.round((s - Math.floor(s)) * 1000) % 1000;
+        return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+    }
+
+    function extractCompressedAudioForAI(session) {
+        return new Promise((resolve, reject) => {
+            const outMp3 = path.join(path.dirname(session.inputPath), 'ai-speech.mp3');
+            const trimStart = Math.max(0, Number(session.trimStart) || 0);
+            const trimEnd = Math.max(trimStart, Number(session.trimEnd) || 0);
+            const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+            if (trimEnd > trimStart) {
+                args.push('-ss', trimStart.toFixed(3), '-t', (trimEnd - trimStart).toFixed(3));
+            }
+            args.push(
+                '-i', session.inputPath,
+                '-vn',
+                '-af', 'highpass=f=80,dynaudnorm=f=150:g=15',
+                '-ac', '1', '-ar', '16000', '-b:a', '48k',
+                outMp3
+            );
+            const proc = cp.spawn(ffmpegPath, args, { cwd: __dirname, windowsHide: true });
+            session.processes.add(proc);
+            let stderr = '';
+            proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+            proc.on('error', err => { session.processes.delete(proc); reject(err); });
+            proc.on('close', code => {
+                session.processes.delete(proc);
+                if (code !== 0 || !fs.existsSync(outMp3)) {
+                    reject(new Error(stderr.trim().slice(-1200) || `FFmpeg AI audio exit code ${code}`));
+                    return;
+                }
+                resolve(outMp3);
+            });
+        });
+    }
+
+    async function transcribeWithGroq(session, apiKey) {
+        if (!apiKey) throw new Error('Groq API Key দেওয়া হয়নি।');
+        const mp3Path = await extractCompressedAudioForAI(session);
+        const audioBuffer = fs.readFileSync(mp3Path);
+        if (audioBuffer.length > 24 * 1024 * 1024) {
+            throw new Error('অডিও ২৪MB-এর বেশি (খুব বড় ভিডিও)। ছোট ক্লিপ ব্যবহার করুন বা Gemini/Google নির্বাচন করুন।');
+        }
+        const form = new FormData();
+        form.append('file', new Blob([audioBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
+        form.append('model', 'whisper-large-v3');
+        form.append('language', session.language === 'en' ? 'en' : 'bn');
+        form.append('response_format', 'verbose_json');
+        form.append('temperature', '0');
+        if (session.language !== 'en') {
+            form.append('prompt', 'আমি বাংলায় কথা বলছি, এবং প্রতিটি বাক্যে সঠিক দাঁড়ি (।), কমা (,) ও প্রশ্নবোধক চিহ্ন (?) ব্যবহার করছি।');
+        }
+
+        const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: form
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            const msg = (data && data.error && data.error.message) || `Groq API error (${resp.status})`;
+            throw new Error(msg);
+        }
+        const segments = Array.isArray(data.segments) ? data.segments : [];
+        let subtitles = '';
+        if (segments.length) {
+            subtitles = segments
+                .map((seg, i) => {
+                    const text = String(seg.text || '').trim();
+                    if (!text) return '';
+                    return `${i + 1}\n${formatSrtTimestamp(seg.start)} --> ${formatSrtTimestamp(seg.end)}\n${text}\n`;
+                })
+                .filter(Boolean)
+                .join('\n');
+        } else if (data.text) {
+            subtitles = `1\n00:00:00,000 --> 00:00:05,000\n${String(data.text).trim()}\n`;
+        }
+        return { transcript: String(data.text || '').trim(), subtitles };
+    }
+
+    async function transcribeWithGemini(session, apiKey) {
+        if (!apiKey) throw new Error('Gemini API Key দেওয়া হয়নি।');
+        const mp3Path = await extractCompressedAudioForAI(session);
+        const audioBuffer = fs.readFileSync(mp3Path);
+        if (audioBuffer.length > 18 * 1024 * 1024) {
+            throw new Error('অডিও ১৮MB-এর বেশি। ছোট ক্লিপ দিয়ে চেষ্টা করুন বা Groq/Google ব্যবহার করুন।');
+        }
+        const base64Audio = audioBuffer.toString('base64');
+        const langName = session.language === 'en' ? 'English' : 'Bengali (বাংলা)';
+        const prompt = [
+            `Transcribe the attached audio verbatim in ${langName} as valid SRT subtitle format.`,
+            'Rules:',
+            '1. Output ONLY valid SRT blocks (index, HH:MM:SS,mmm --> HH:MM:SS,mmm, text). Do not include markdown fences or explanations.',
+            '2. Fix spelling accurately according to standard Bengali orthography (বাংলা একাডেমি বানান) and keep English technical/loan words natural.',
+            '3. Add accurate punctuation in every sentence: দাঁড়ি (।), কমা (,), and প্রশ্নবোধক চিহ্ন (?) where appropriate.',
+            '4. Keep each subtitle cue concise (1-2 short phrases, ~3-7 seconds) and tightly aligned to when the words are actually spoken.'
+        ].join('\n');
+
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{
+                    parts: [
+                        { text: prompt },
+                        { inlineData: { mimeType: 'audio/mpeg', data: base64Audio } }
+                    ]
+                }],
+                generationConfig: { temperature: 0.1 }
+            })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            const msg = (data && data.error && data.error.message) || `Gemini API error (${resp.status})`;
+            throw new Error(msg);
+        }
+        let srt = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts || [])
+            .map(p => p.text || '')
+            .join('\n')
+            .trim();
+        srt = srt.replace(/^```(?:srt)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        return { transcript: srt, subtitles: srt };
+    }
+
     // Editor Auto Subtitle: transcribe the actual uploaded video audio.  The
     // browser SpeechRecognition API only hears the microphone, not a video's
     // internal audio, which is why the previous button appeared to run but did
@@ -235,6 +365,10 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
             return res.status(400).json({ error: 'সমর্থিত ভিডিও ফাইল দিন।' });
         }
         const language = ['bn', 'en'].includes(String(req.query.language)) ? String(req.query.language) : 'bn';
+        const requestedEngine = ['google', 'whisper', 'groq', 'gemini'].includes(String(req.query.engine))
+            ? String(req.query.engine)
+            : 'google';
+        const aiApiKey = String(req.headers['x-ai-api-key'] || '').trim();
         const id = `subtitle_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
         const dir = path.join(tempDir, id);
         fs.mkdirSync(dir, { recursive: true });
@@ -243,7 +377,7 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         const trimEnd = Number(req.query.trimEnd || 0);
         const session = {
             inputPath,
-            engine: 'google',
+            engine: requestedEngine,
             language,
             trimStart: Number.isFinite(trimStart) ? trimStart : 0,
             trimEnd: Number.isFinite(trimEnd) ? trimEnd : 0,
@@ -252,18 +386,26 @@ module.exports = function registerVideoAnalysisApi(app, { ffmpegPath, DATA_DIR }
         try {
             fs.writeFileSync(inputPath, req.body);
             let transcription;
-            try {
+            if (requestedEngine === 'groq') {
+                transcription = await transcribeWithGroq(session, aiApiKey);
+            } else if (requestedEngine === 'gemini') {
+                transcription = await transcribeWithGemini(session, aiApiKey);
+            } else if (requestedEngine === 'whisper') {
                 transcription = await transcribeVideo(session);
-            } catch (error) {
-                // Google Speech can be temporarily unavailable; retain a local
-                // fallback rather than returning an empty subtitle result.
-                session.engine = 'whisper';
-                transcription = await transcribeVideo(session);
+            } else {
+                try {
+                    transcription = await transcribeVideo(session);
+                } catch (error) {
+                    // Google Speech can be temporarily unavailable; retain a local
+                    // fallback rather than returning an empty subtitle result.
+                    session.engine = 'whisper';
+                    transcription = await transcribeVideo(session);
+                }
             }
             if (!transcription.transcript && !transcription.subtitles) {
                 throw new Error('কোনো বক্তব্য শনাক্ত হয়নি। ভিডিওর অডিও আছে কি না পরীক্ষা করুন।');
             }
-            res.json({ transcript: transcription.transcript, subtitles: transcription.subtitles, language });
+            res.json({ transcript: transcription.transcript, subtitles: transcription.subtitles, language, engine: session.engine });
         } catch (error) {
             res.status(500).json({ error: error && error.message ? error.message : String(error) });
         } finally {
