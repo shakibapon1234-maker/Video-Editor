@@ -1967,10 +1967,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const ttsVoice = document.getElementById('tts-voice');
     const ttsRate = document.getElementById('tts-rate');
     const ttsPitch = document.getElementById('tts-pitch');
+    const ttsRateVal = document.getElementById('tts-rate-val');
+    const ttsPitchVal = document.getElementById('tts-pitch-val');
     const ttsPlayBtn = document.getElementById('tts-play-btn');
     const ttsStopBtn = document.getElementById('tts-stop-btn');
+    const ttsDownloadBtn = document.getElementById('tts-download-btn');
     const ttsRecordBtn = document.getElementById('tts-record-btn');
     const ttsStatus = document.getElementById('tts-status');
+
+    if (ttsRate) {
+        const updateRateLabel = () => {
+            if (ttsRateVal) ttsRateVal.textContent = Number(ttsRate.value || 1).toFixed(1);
+        };
+        ttsRate.addEventListener('input', updateRateLabel);
+        updateRateLabel();
+    }
+    if (ttsPitch) {
+        const updatePitchLabel = () => {
+            if (ttsPitchVal) ttsPitchVal.textContent = Number(ttsPitch.value || 1).toFixed(1);
+        };
+        ttsPitch.addEventListener('input', updatePitchLabel);
+        updatePitchLabel();
+    }
 
     let ttsVoicesLoaded = false;
     let ttsUtterance = null;
@@ -2020,6 +2038,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     let ttsAudioPreviewEl = null;
+    let lastTtsCache = { key: '', blob: null };
+
+    async function fetchTtsAudioBlob(ttsInputText) {
+        const selectedLang = (ttsLang && ttsLang.value) || 'edge-studio:bn-BD-PradeepNeural';
+        const rateVal = parseFloat((ttsRate && ttsRate.value) || '1') || 1;
+        const pitchVal = parseFloat((ttsPitch && ttsPitch.value) || '1') || 1;
+        const cacheKey = `${selectedLang}|${rateVal}|${pitchVal}|${ttsInputText}`;
+        if (lastTtsCache.blob && lastTtsCache.key === cacheKey) {
+            return lastTtsCache.blob;
+        }
+
+        const isStudio = selectedLang.startsWith('edge-studio:');
+        const isEdgeNeural = isStudio || selectedLang.startsWith('edge:');
+        const voiceName = isStudio ? selectedLang.slice(12) : selectedLang.slice(5);
+        const payload = isEdgeNeural
+            ? {
+                provider: 'edge-neural',
+                voice: voiceName,
+                studio: isStudio,
+                rate: rateVal,
+                pitch: pitchVal,
+                text: ttsInputText
+            }
+            : {
+                provider: 'free-google',
+                voice: selectedLang,
+                text: ttsInputText
+            };
+
+        const response = await fetch('/api/tts-proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!response.ok) {
+            const errJson = await response.json().catch(() => null);
+            throw new Error((errJson && errJson.error) || ('TTS proxy response error: ' + response.status));
+        }
+        const blob = await response.blob();
+        lastTtsCache = { key: cacheKey, blob };
+        return blob;
+    }
+
+    if (ttsDownloadBtn) {
+        ttsDownloadBtn.addEventListener('click', async () => {
+            const text = (ttsText && ttsText.value || '').trim();
+            if (!text) { showTtsStatus('দয়া করে ডাউনলোডের জন্য কিছু টেক্সট লিখুন।'); return; }
+            const origHtml = ttsDownloadBtn.innerHTML;
+            ttsDownloadBtn.disabled = true;
+            ttsDownloadBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> তৈরি হচ্ছে...';
+            showTtsStatus('📥 MP3 অডিও তৈরি হচ্ছে...');
+            try {
+                const blob = await fetchTtsAudioBlob(text);
+                if (!blob || blob.size === 0) throw new Error('অডিও ফাইল খালি');
+                const dlUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = `voiceover_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.mp3`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(dlUrl), 4000);
+                showTtsStatus('✅ MP3 ডাউনলোড সম্পন্ন হয়েছে!');
+            } catch (err) {
+                showTtsStatus('⚠️ ডাউনলোড করা যায়নি: ' + (err && err.message ? err.message : 'অজানা ত্রুটি'));
+            } finally {
+                ttsDownloadBtn.disabled = false;
+                ttsDownloadBtn.innerHTML = origHtml;
+            }
+        });
+    }
 
     if (ttsPlayBtn) {
         ttsPlayBtn.addEventListener('click', async () => {
@@ -2035,35 +2124,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (ttsAudioPreviewEl) {
                     ttsAudioPreviewEl.pause();
                     ttsAudioPreviewEl = null;
-                }
-
-                async function fetchTtsAudioBlob(ttsInputText) {
-                    const selectedLang = (ttsLang && ttsLang.value) || 'edge:bn-BD-NabanitaNeural';
-                    const isEdgeNeural = selectedLang.startsWith('edge:');
-                    const payload = isEdgeNeural
-                        ? {
-                            provider: 'edge-neural',
-                            voice: selectedLang.slice(5),
-                            rate: parseFloat((ttsRate && ttsRate.value) || '1') || 1,
-                            pitch: parseFloat((ttsPitch && ttsPitch.value) || '1') || 1,
-                            text: ttsInputText
-                        }
-                        : {
-                            provider: 'free-google',
-                            voice: selectedLang,
-                            text: ttsInputText
-                        };
-
-                    const response = await fetch('/api/tts-proxy', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-                    if (!response.ok) {
-                        const errJson = await response.json().catch(() => null);
-                        throw new Error((errJson && errJson.error) || ('TTS proxy response error: ' + response.status));
-                    }
-                    return await response.blob();
                 }
 
                 // Use the server TTS proxy (Edge Neural AI or Google Translate TTS)
@@ -2180,8 +2240,10 @@ document.addEventListener('DOMContentLoaded', () => {
             showTtsStatus('🎙️ ভয়েসওভার তৈরি হচ্ছে...');
 
             try {
-                const selectedLang = (ttsLang && ttsLang.value) || 'edge:bn-BD-NabanitaNeural';
-                const isEdgeNeural = selectedLang.startsWith('edge:');
+                const selectedLang = (ttsLang && ttsLang.value) || 'edge-studio:bn-BD-PradeepNeural';
+                const isStudio = selectedLang.startsWith('edge-studio:');
+                const isEdgeNeural = isStudio || selectedLang.startsWith('edge:');
+                const voiceName = isStudio ? selectedLang.slice(12) : selectedLang.slice(5);
                 const response = await fetch('/api/tts-proxy', {
                     method: 'POST',
                     headers: {
@@ -2191,7 +2253,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         isEdgeNeural
                             ? {
                                 provider: 'edge-neural',
-                                voice: selectedLang.slice(5),
+                                voice: voiceName,
+                                studio: isStudio,
                                 rate: parseFloat((ttsRate && ttsRate.value) || '1') || 1,
                                 pitch: parseFloat((ttsPitch && ttsPitch.value) || '1') || 1,
                                 text: text

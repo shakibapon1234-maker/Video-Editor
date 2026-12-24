@@ -188,7 +188,7 @@ function splitTextIntoChunks(text, maxLength = 180) {
 // call, then streams the audio back to the browser.
 app.post('/api/tts-proxy', async (req, res) => {
     try {
-        const { provider, apiKey, voice, text, rate, pitch } = req.body || {};
+        const { provider, apiKey, voice, text, rate, pitch, studio } = req.body || {};
         if (!text) {
             return res.status(400).json({ error: 'Text is required' });
         }
@@ -202,13 +202,17 @@ app.post('/api/tts-proxy', async (req, res) => {
         if (provider === 'edge-neural') {
             const safeVoice = /^[a-zA-Z0-9-]+$/.test(String(voice || '')) ? String(voice) : 'bn-BD-NabanitaNeural';
             const numRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
-            const ratePct = Math.round((numRate - 1.0) * 100);
+            const baseRateOffset = studio ? 4 : 0;
+            const ratePct = Math.round((numRate - 1.0) * 100) + baseRateOffset;
             const rateArg = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
             const numPitch = Math.max(0.5, Math.min(2.0, Number(pitch) || 1.0));
-            const pitchHz = Math.round((numPitch - 1.0) * 25);
+            const basePitchOffset = studio ? -3 : 0;
+            const pitchHz = Math.round((numPitch - 1.0) * 25) + basePitchOffset;
             const pitchArg = `${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz`;
 
-            const outMp3 = path.join(os.tmpdir(), `edge_tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp3`);
+            const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const outMp3 = path.join(os.tmpdir(), `edge_tts_${stamp}.mp3`);
+            const studioMp3 = path.join(os.tmpdir(), `edge_tts_studio_${stamp}.mp3`);
             const scriptPath = path.join(__dirname, 'edge_tts_synth.py');
 
             try {
@@ -235,7 +239,27 @@ app.post('/api/tts-proxy', async (req, res) => {
                     proc.stdin.end();
                 });
 
-                const buf = fs.readFileSync(outMp3);
+                let finalPath = outMp3;
+                if (studio && ffmpegPath) {
+                    await new Promise((resolve) => {
+                        const ff = cp.spawn(ffmpegPath, [
+                            '-y', '-hide_banner', '-loglevel', 'error',
+                            '-i', outMp3,
+                            '-af', 'silenceremove=stop_periods=-1:stop_duration=0.22:stop_threshold=-42dB,highpass=f=85,equalizer=f=140:t=q:w=1.2:g=2.5,equalizer=f=280:t=q:w=1.4:g=-2.8,equalizer=f=3400:t=q:w=1.3:g=4.2,equalizer=f=7500:t=q:w=1.0:g=2.5,acompressor=threshold=-18dB:ratio=2.8:attack=8:release=100:makeup=2,loudnorm=I=-15:TP=-1.5:LRA=9',
+                            '-ar', '44100', '-b:a', '192k',
+                            studioMp3
+                        ], { windowsHide: true });
+                        ff.on('close', code => {
+                            if (code === 0 && fs.existsSync(studioMp3)) {
+                                finalPath = studioMp3;
+                            }
+                            resolve();
+                        });
+                        ff.on('error', () => resolve());
+                    });
+                }
+
+                const buf = fs.readFileSync(finalPath);
                 res.setHeader('Content-Type', 'audio/mpeg');
                 res.setHeader('Access-Control-Allow-Origin', '*');
                 return res.send(buf);
@@ -263,6 +287,7 @@ app.post('/api/tts-proxy', async (req, res) => {
                 return res.send(buf);
             } finally {
                 fs.rmSync(outMp3, { force: true });
+                fs.rmSync(studioMp3, { force: true });
             }
         } else if (provider === 'free-google') {
             const lang = voice || 'bn-BD';
